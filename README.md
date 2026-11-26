@@ -37,6 +37,31 @@ make install
 tasker
 ```
 
+### Install with `go install`
+
+You can also install tasker directly from the repository without cloning.
+Note: the `main` package lives in `cmd/tasker`, so the full import path is
+required:
+
+```bash
+go install github.com/pokatomnik/tasker/cmd/tasker@latest
+```
+
+This places the `tasker` binary in `$GOPATH/bin` (typically `~/go/bin`).
+Make sure that directory is in your `PATH`:
+
+```bash
+export PATH="$PATH:$(go env GOPATH)/bin"
+```
+
+Then run it:
+
+```bash
+tasker
+```
+
+> **Tip:** Pin a specific version with `@v1.2.3` instead of `@latest`.
+
 ## Configuration
 
 tasker looks for a YAML config at:
@@ -72,14 +97,14 @@ tasks:
 
 ### Config fields
 
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `layout` | string | `golden_ratio` | Tiling strategy. `golden_ratio` uses the golden ratio for pleasant proportions. `max_fit` maximises the number of visible panels. |
-| `panelsPerTab` | int | `1` | Maximum panels shown per tab (clamped to 1–5). |
-| `tasks` | array | — | **Required.** List of tasks to run. Each task needs: |
-| `tasks[].name` | string | — | Display name shown in the panel tab bar. |
-| `tasks[].cmd` | string | — | Shell command to execute. |
-| `tasks[].env` | object | `{}` | Environment variables injected into the command. |
+| Field          | Type   | Default        | Description                                                                                                                       |
+| -------------- | ------ | -------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `layout`       | string | `golden_ratio` | Tiling strategy. `golden_ratio` uses the golden ratio for pleasant proportions. `max_fit` maximises the number of visible panels. |
+| `panelsPerTab` | int    | `1`            | Maximum panels shown per tab (clamped to 1–5).                                                                                    |
+| `tasks`        | array  | —              | **Required.** List of tasks to run. Each task needs:                                                                              |
+| `tasks[].name` | string | —              | Display name shown in the panel tab bar.                                                                                          |
+| `tasks[].cmd`  | string | —              | Shell command to execute.                                                                                                         |
+| `tasks[].env`  | object | `{}`           | Environment variables injected into the command.                                                                                  |
 
 ### Minimal config
 
@@ -102,8 +127,8 @@ There are no subcommands yet — the runner is the primary (and only) command.
 
 ### Flags
 
-| Flag | Description |
-|---|---|
+| Flag     | Description         |
+| -------- | ------------------- |
 | `--help` | Show help and exit. |
 
 > **Note:** The config path is hardcoded to `~/.config/tasker/config.yaml`.
@@ -111,18 +136,18 @@ There are no subcommands yet — the runner is the primary (and only) command.
 
 ## Build targets
 
-| Target | Description |
-|---|---|
-| `make build` | Compile the binary to `bin/tasker` (default). |
-| `make run` | Run directly from source without building. |
-| `make install` | Install to `~/go/bin/tasker` (override with `PREFIX`). |
-| `make uninstall` | Remove the installed binary. |
-| `make test` | Run the test suite. |
-| `make test-race` | Run tests with the race detector. |
-| `make lint` | Run golangci-lint. |
-| `make check` | fmt + vet + lint + test. |
-| `make clean` | Remove `bin/` and Go build cache. |
-| `make help` | Show all targets. |
+| Target           | Description                                            |
+| ---------------- | ------------------------------------------------------ |
+| `make build`     | Compile the binary to `bin/tasker` (default).          |
+| `make run`       | Run directly from source without building.             |
+| `make install`   | Install to `~/go/bin/tasker` (override with `PREFIX`). |
+| `make uninstall` | Remove the installed binary.                           |
+| `make test`      | Run the test suite.                                    |
+| `make test-race` | Run tests with the race detector.                      |
+| `make lint`      | Run golangci-lint.                                     |
+| `make check`     | fmt + vet + lint + test.                               |
+| `make clean`     | Remove `bin/` and Go build cache.                      |
+| `make help`      | Show all targets.                                      |
 
 ### Overriding defaults
 
