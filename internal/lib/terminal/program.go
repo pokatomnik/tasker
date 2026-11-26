@@ -118,7 +118,7 @@ func (t *Terminals) update(msg tea.Msg) tea.Cmd {
 		// The output has already been parsed by the emulator in Terminal.pump;
 		// the message is needed so bubbletea redraws the screen.
 	case exitMsg:
-		t.markExited(msg.id)
+		t.markExited(msg.id, msg.runID)
 	}
 
 	// Output or a focus change may have made the cursor visible: start
@@ -210,7 +210,8 @@ func (w outputWriter) Write(p []byte) (int, error) {
 type outputMsg struct{}
 
 type exitMsg struct {
-	id   int
-	code int
-	err  error
+	id    int
+	runID int
+	code  int
+	err   error
 }

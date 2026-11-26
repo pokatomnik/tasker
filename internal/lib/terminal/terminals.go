@@ -10,9 +10,9 @@ import (
 // Terminals lays out terminals on the screen, switches focus with the mouse,
 // and routes the keyboard to the active terminal. The pane area is outlined
 // by an outer frame, separators are drawn between panes, and exited
-// terminals remain on screen with their last contents. Panes are grouped
-// into tabs that are created automatically once Config.MaxPanelsPerTab
-// is reached.
+// terminals remain on screen with their last contents. A finished pane can
+// stay focused and be restarted. Panes are grouped into tabs that are created
+// automatically once Config.MaxPanelsPerTab is reached.
 //
 // Lifecycle: New -> Add -> Run. Run creates the bubbletea program itself
 // with mouse support enabled.
@@ -64,15 +64,29 @@ func NewWithConfig(cfg Config) *Terminals {
 func (t *Terminals) Add(ctx context.Context, terminal *Terminal) *Terminals {
 	p := t.addSession(terminal)
 
-	t.wg.Go(func() {
-		code, err := terminal.run(ctx, nil, outputWriter{t: t})
-		t.emit(exitMsg{id: p.id, code: code, err: err})
-	})
+	t.stateMu.Lock()
+	p.ctx = ctx
+	t.launchLocked(p, terminal)
+	t.stateMu.Unlock()
 
 	// If Run is already started, the signal will make the model redraw.
 	t.signalRedraw()
 
 	return t
+}
+
+// launchLocked starts s for pane p. The exit message carries the run
+// generation so a stale exit from a previous run cannot mark a restarted pane
+// as finished. Called with stateMu held.
+func (t *Terminals) launchLocked(p *pane, s session) {
+	p.runID++
+	runID := p.runID
+	ctx := p.ctx
+
+	t.wg.Go(func() {
+		code, err := s.run(ctx, nil, outputWriter{t: t})
+		t.emit(exitMsg{id: p.id, runID: runID, code: code, err: err})
+	})
 }
 
 // Wait blocks until all running terminals finish.
@@ -91,7 +105,7 @@ func (t *Terminals) addSession(s session) *pane {
 	t.syncExited()
 
 	t.nextID++
-	p := &pane{id: t.nextID, session: s}
+	p := &pane{id: t.nextID, session: s, ctx: context.Background()}
 	if tp, ok := s.(titleProvider); ok {
 		p.title = tp.terminalTitle()
 	}
@@ -101,14 +115,21 @@ func (t *Terminals) addSession(s session) *pane {
 		tab = t.newTabLocked()
 	}
 
+	hadRunning := false
+	for _, existing := range tab.panes {
+		if !existing.exited {
+			hadRunning = true
+			break
+		}
+	}
+
 	idx := len(tab.panes)
 	tab.panes = append(tab.panes, p)
-	if tab.focus < 0 || tab.focus >= idx {
+	if !hadRunning || tab.focus < 0 || tab.focus >= idx {
 		tab.focus = idx
 		// In full-screen mode, the new active pane must also become
 		// the viewed one.
 		tab.viewIndex = idx
-		tab.viewOnly = false
 	}
 	t.scrollToActive()
 	t.relayout()
@@ -135,8 +156,9 @@ func (t *Terminals) tabFullLocked(tab *tab) bool {
 	return t.cfg.MaxPanelsPerTab > 0 && len(tab.panes) >= t.cfg.MaxPanelsPerTab
 }
 
-// Focused returns the index of the active terminal on the active tab,
-// or -1 if no running terminals remain.
+// Focused returns the index of the focused terminal on the active tab,
+// or -1 if the tab has no panes. The focused pane may have finished; in that
+// case it stays focused so it can be restarted.
 func (t *Terminals) Focused() int {
 	t.stateMu.Lock()
 	defer t.stateMu.Unlock()

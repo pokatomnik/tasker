@@ -122,12 +122,11 @@ func (t *Terminals) relayoutTab(tab *tab, grew bool) {
 			}
 		}
 		tab.compactMode = panelHeight <= 1
-	} else if tab.focus < 0 || tab.focus >= len(tab.panes) || tab.panes[tab.focus].exited {
-		// Left full-screen mode: if the focus pointed to an exited
-		// (viewed) pane, return it to a running one so that the indicator
-		// and input reception match before the next key.
-		tab.focus = t.firstRunning(tab)
-		tab.viewOnly = false
+	} else if tab.focus < 0 || tab.focus >= len(tab.panes) {
+		// Left full-screen mode with an invalid focus: restore a sane one.
+		// A valid focus is kept even when the pane has finished, so the
+		// pane can still be restarted.
+		tab.focus = t.singleIndex(tab)
 	}
 
 	for i := range tab.panes {

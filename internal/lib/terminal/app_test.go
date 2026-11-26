@@ -3,7 +3,7 @@ package terminal
 import (
 	"context"
 	"errors"
-	"runtime"
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -74,6 +74,19 @@ func (f *fakeSession) draw(scr uv.Screen, area uv.Rectangle) {
 
 func (f *fakeSession) done() <-chan struct{} {
 	return f.doneCh
+}
+
+func (f *fakeSession) run(ctx context.Context, _ io.Reader, _ io.Writer) (int, error) {
+	select {
+	case <-f.doneCh:
+		return 0, nil
+	case <-ctx.Done():
+		return -1, ctx.Err()
+	}
+}
+
+func (f *fakeSession) restart() session {
+	return newFakeTitled(f.title, f.fill)
 }
 
 func (f *fakeSession) input() string {
@@ -329,7 +342,7 @@ func TestCtrlCQuitsOnlyWithoutRunningTerminals(t *testing.T) {
 	}
 }
 
-func TestExitKeepsPaneAndMovesFocus(t *testing.T) {
+func TestExitKeepsPaneAndFocus(t *testing.T) {
 	m, _ := newTestTerminals(t, MaxFit, 3)
 
 	// The first terminal is active.
@@ -349,12 +362,13 @@ func TestExitKeepsPaneAndMovesFocus(t *testing.T) {
 		t.Fatalf("after second pane exited focus = %d, want %d", got, want)
 	}
 
-	// Finish the active terminal: focus moves to a running one.
+	// Finish the active terminal: it stays active and finished so it can be
+	// restarted.
 	m.update(exitMsg{id: currentTab(m).panes[0].id})
 	if len(currentTab(m).panes) != 3 {
 		t.Fatalf("got %d panes, want 3", len(currentTab(m).panes))
 	}
-	if got, want := m.Focused(), 2; got != want {
+	if got, want := m.Focused(), 0; got != want {
 		t.Fatalf("after focused pane exited focus = %d, want %d", got, want)
 	}
 
@@ -363,7 +377,7 @@ func TestExitKeepsPaneAndMovesFocus(t *testing.T) {
 	if len(currentTab(m).panes) != 3 {
 		t.Fatalf("got %d panes, want 3", len(currentTab(m).panes))
 	}
-	if got, want := m.Focused(), -1; got != want {
+	if got, want := m.Focused(), 0; got != want {
 		t.Fatalf("after all panes exited focus = %d, want %d", got, want)
 	}
 
@@ -418,7 +432,7 @@ func TestExitBeforeRunIsNotLost(t *testing.T) {
 	if !currentTab(m).panes[0].exited {
 		t.Fatal("pane is not marked as exited")
 	}
-	if got, want := m.Focused(), -1; got != want {
+	if got, want := m.Focused(), 0; got != want {
 		t.Fatalf("focus after exit = %d, want %d", got, want)
 	}
 }
@@ -518,7 +532,7 @@ func TestContentRectsLeaveSeparatorPadding(t *testing.T) {
 	})
 }
 
-func TestMouseClickIgnoresExitedPane(t *testing.T) {
+func TestMouseClickFocusesExitedPane(t *testing.T) {
 	m, _ := newTestTerminals(t, MaxFit, 2)
 
 	// The first terminal is active.
@@ -535,8 +549,11 @@ func TestMouseClickIgnoresExitedPane(t *testing.T) {
 		Y:      5,
 	})
 
-	if got, want := m.Focused(), 0; got != want {
+	if got, want := m.Focused(), 1; got != want {
 		t.Fatalf("click on exited pane changed focus to %d, want %d", got, want)
+	}
+	if view := ansi.Strip(m.view()); !strings.Contains(view, "(Active, Finished)") {
+		t.Fatalf("exited focused pane is not labeled as active and finished:\n%s", view)
 	}
 }
 
@@ -664,8 +681,8 @@ func TestPaneTitleShownBeforeFinishedLabel(t *testing.T) {
 	m.update(exitMsg{id: currentTab(m).panes[0].id})
 
 	view := ansi.Strip(m.view())
-	if !strings.Contains(view, "Build (Finished)") {
-		t.Fatalf("finished pane header lacks title and label:\n%s", view)
+	if !strings.Contains(view, "Build (Active, Finished)") {
+		t.Fatalf("finished pane header lacks title and labels:\n%s", view)
 	}
 }
 
@@ -779,6 +796,81 @@ func TestShortcutHelpText(t *testing.T) {
 	m := New(MaxFit)
 	if got, want := m.shortcutHelp(), "Ctrl+C - Exit"; got != want {
 		t.Fatalf("shortcut help = %q, want %q", got, want)
+	}
+}
+
+func TestRestartShortcutShownOnlyForFinishedActivePane(t *testing.T) {
+	m, _ := newTestTerminals(t, MaxFit, 2)
+
+	if got, want := m.shortcutHelp(), "Ctrl+C - Exit"; got != want {
+		t.Fatalf("running pane shortcut help = %q, want %q", got, want)
+	}
+
+	// A finished pane that is not active does not affect the shortcut hint.
+	m.update(exitMsg{id: currentTab(m).panes[1].id})
+	if got, want := m.shortcutHelp(), "Ctrl+C - Exit"; got != want {
+		t.Fatalf("finished inactive pane shortcut help = %q, want %q", got, want)
+	}
+
+	// Focus the finished pane: it is now both active and finished.
+	m.update(tea.MouseMsg{
+		Action: tea.MouseActionPress,
+		Button: tea.MouseButtonLeft,
+		X:      45,
+		Y:      5,
+	})
+
+	want := "r - restart   Ctrl+C - Exit"
+	if got := m.shortcutHelp(); got != want {
+		t.Fatalf("finished active pane shortcut help = %q, want %q", got, want)
+	}
+	row, _, _ := strings.Cut(ansi.Strip(m.view()), "\n")
+	if !strings.HasSuffix(row, want) {
+		t.Fatalf("tab bar = %q, want suffix %q", row, want)
+	}
+	if view := ansi.Strip(m.view()); !strings.Contains(view, "(Active, Finished)") {
+		t.Fatalf("finished active pane lacks labels:\n%s", view)
+	}
+
+	// R works as well and restarts the pane, hiding the hint.
+	m.update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("R")})
+	if currentTab(m).panes[1].exited {
+		t.Fatal("pane was not restarted")
+	}
+	if got, want := m.shortcutHelp(), "Ctrl+C - Exit"; got != want {
+		t.Fatalf("shortcut help after restart = %q, want %q", got, want)
+	}
+}
+
+func TestRestartKeyForwardedToRunningPane(t *testing.T) {
+	m, sessions := newTestTerminals(t, MaxFit, 1)
+
+	m.update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	m.update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("R")})
+
+	if got, want := sessions[0].input(), "rR"; got != want {
+		t.Fatalf("running pane received %q, want %q", got, want)
+	}
+}
+
+func TestStaleExitDoesNotFinishRestartedPane(t *testing.T) {
+	m := New(MaxFit)
+	m.update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	p := m.addSession(newFake("A"))
+
+	m.stateMu.Lock()
+	p.runID = 2
+	m.markExited(p.id, 1) // exit from the previous run
+	stale := p.exited
+	m.markExited(p.id, 2) // exit from the current run
+	current := p.exited
+	m.stateMu.Unlock()
+
+	if stale {
+		t.Fatal("stale exit message marked the restarted pane as finished")
+	}
+	if !current {
+		t.Fatal("current exit message did not mark the pane as finished")
 	}
 }
 
@@ -1037,7 +1129,7 @@ func TestSinglePaneFallbackForTinyWindow(t *testing.T) {
 	}
 }
 
-func TestSinglePaneViewOnlyForExitedPane(t *testing.T) {
+func TestSinglePaneFocusesExitedPane(t *testing.T) {
 	m := New(GoldenRatio)
 	m.update(tea.WindowSizeMsg{Width: 3, Height: 3})
 
@@ -1061,20 +1153,19 @@ func TestSinglePaneViewOnlyForExitedPane(t *testing.T) {
 		Y:      1,
 	})
 
-	if got := m.Focused(); got != -1 {
-		t.Fatalf("focus while viewing exited pane = %d, want -1", got)
-	}
-	if !currentTab(m).viewOnly {
-		t.Fatal("expected read-only view mode for exited pane")
+	if got, want := m.Focused(), 1; got != want {
+		t.Fatalf("focus while viewing exited pane = %d, want %d", got, want)
 	}
 
+	// The finished pane is active, but other keys are not sent to a hidden
+	// running pane.
 	m.update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
 	if got := sessions[0].input(); got != "" {
 		t.Fatalf("hidden running pane received %q", got)
 	}
 }
 
-func TestLeavingSinglePaneRestoresFocus(t *testing.T) {
+func TestLeavingSinglePaneKeepsFinishedFocus(t *testing.T) {
 	m := New(GoldenRatio)
 	m.update(tea.WindowSizeMsg{Width: 3, Height: 3})
 
@@ -1094,27 +1185,27 @@ func TestLeavingSinglePaneRestoresFocus(t *testing.T) {
 	// Finish the second pane and switch to it in full-screen mode.
 	m.update(exitMsg{id: currentTab(m).panes[1].id})
 	m.update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, X: 0, Y: 1})
-	if got := m.Focused(); got != -1 {
-		t.Fatalf("focus while viewing exited pane = %d, want -1", got)
-	}
-	if !currentTab(m).viewOnly {
-		t.Fatal("expected read-only view mode")
+	if got, want := m.Focused(), 1; got != want {
+		t.Fatalf("focus while viewing exited pane = %d, want %d", got, want)
 	}
 
-	// Grow the window and leave full-screen mode. Focus must
-	// return to a running pane even before the next key, so the
-	// indicator and input reception match.
+	// Grow the window and leave full-screen mode. The finished pane stays
+	// focused so it can still be restarted.
 	m.update(tea.WindowSizeMsg{Width: 40, Height: 20})
 	if currentTab(m).singlePane {
 		t.Fatal("still in single-pane mode after resize")
 	}
-	if got, want := m.Focused(), 0; got != want {
+	if got, want := m.Focused(), 1; got != want {
 		t.Fatalf("focus after leaving single-pane = %d, want %d", got, want)
 	}
-	if currentTab(m).viewOnly {
-		t.Fatal("view-only mode must be cleared after leaving single-pane")
+
+	m.update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
+	if got := sessions[0].input(); got != "" {
+		t.Fatalf("finished focused pane forwarded %q to a running pane", got)
 	}
 
+	// Clicking a running pane makes it active and input flows there again.
+	m.update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, X: 5, Y: 5})
 	m.update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
 	if got, want := sessions[0].input(), "q"; got != want {
 		t.Fatalf("running pane received %q, want %q", got, want)
@@ -1182,8 +1273,8 @@ func TestSinglePaneAddAfterAllExited(t *testing.T) {
 	for _, p := range currentTab(m).panes {
 		m.update(exitMsg{id: p.id})
 	}
-	if got := m.Focused(); got != -1 {
-		t.Fatalf("focus after all exits = %d, want -1", got)
+	if got, want := m.Focused(), 0; got != want {
+		t.Fatalf("focus after all exits = %d, want %d", got, want)
 	}
 
 	fresh := newFake("N")
@@ -1194,9 +1285,6 @@ func TestSinglePaneAddAfterAllExited(t *testing.T) {
 	}
 	if got, want := currentTab(m).viewIndex, 4; got != want {
 		t.Fatalf("view index after add = %d, want %d", got, want)
-	}
-	if currentTab(m).viewOnly {
-		t.Fatal("new running pane must not be view-only")
 	}
 	if view := ansi.Strip(m.view()); !strings.Contains(view, "N") {
 		t.Fatalf("view does not show new pane:\n%s", view)
@@ -1536,17 +1624,13 @@ func TestViewEmpty(t *testing.T) {
 }
 
 func TestWaitReturnsAfterTerminalsExit(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("pty is not supported on windows")
-	}
-
 	m := New(MaxFit)
 	m.update(tea.WindowSizeMsg{Width: 80, Height: 24})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	m.Add(ctx, NewTerminal("", "printf hi", nil))
+	m.Add(ctx, helperTerminal("", "hi", nil))
 
 	done := make(chan struct{})
 	go func() {
@@ -1560,16 +1644,12 @@ func TestWaitReturnsAfterTerminalsExit(t *testing.T) {
 		t.Fatal("Wait did not return after terminal exit")
 	}
 
-	if got := m.Focused(); got != -1 {
-		t.Fatalf("focus after Wait = %d, want -1", got)
+	if got, want := m.Focused(), 0; got != want {
+		t.Fatalf("focus after Wait = %d, want %d", got, want)
 	}
 }
 
 func TestAddRunsTerminalAndKeepsPaneOnExit(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("pty is not supported on windows")
-	}
-
 	m := New(MaxFit)
 	m.update(tea.WindowSizeMsg{Width: 80, Height: 24})
 
@@ -1581,7 +1661,7 @@ func TestAddRunsTerminalAndKeepsPaneOnExit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	m.Add(ctx, NewTerminal("", "printf hi", nil))
+	m.Add(ctx, helperTerminal("", "hi", nil))
 	if len(currentTab(m).panes) != 1 {
 		t.Fatalf("got %d panes, want 1", len(currentTab(m).panes))
 	}
@@ -1601,8 +1681,8 @@ func TestAddRunsTerminalAndKeepsPaneOnExit(t *testing.T) {
 				if !currentTab(m).panes[0].exited {
 					t.Fatal("pane is not marked as exited")
 				}
-				if got := m.Focused(); got != -1 {
-					t.Fatalf("focus after exit = %d, want -1", got)
+				if got, want := m.Focused(), 0; got != want {
+					t.Fatalf("focus after exit = %d, want %d", got, want)
 				}
 				if view := ansi.Strip(m.view()); !strings.Contains(view, "hi") {
 					t.Fatalf("view lost terminal output:\n%s", view)
@@ -1616,23 +1696,104 @@ func TestAddRunsTerminalAndKeepsPaneOnExit(t *testing.T) {
 }
 
 func TestAddKeepsTerminalTitle(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("pty is not supported on windows")
-	}
-
 	m := New(MaxFit)
 	m.update(tea.WindowSizeMsg{Width: 80, Height: 24})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	m.Add(ctx, NewTerminal("Build", "printf hi", nil))
+	m.Add(ctx, helperTerminal("Build", "hi", nil))
 	if got, want := currentTab(m).panes[0].title, "Build"; got != want {
 		t.Fatalf("pane title = %q, want %q", got, want)
 	}
 	m.Wait()
 
-	if view := ansi.Strip(m.view()); !strings.Contains(view, "Build (Finished)") {
+	if view := ansi.Strip(m.view()); !strings.Contains(view, "Build (Active, Finished)") {
 		t.Fatalf("view lost the terminal title:\n%s", view)
+	}
+}
+
+func TestRestartRunsSameCommand(t *testing.T) {
+	m := New(MaxFit)
+	m.update(tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	msgs := make(chan tea.Msg, 64)
+	m.setSender(func(msg tea.Msg) {
+		msgs <- msg
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	waitExit := func() exitMsg {
+		t.Helper()
+		timeout := time.After(5 * time.Second)
+		for {
+			select {
+			case msg := <-msgs:
+				if exit, ok := msg.(exitMsg); ok {
+					return exit
+				}
+			case <-timeout:
+				t.Fatal("timed out waiting for terminal to exit")
+			}
+		}
+	}
+
+	m.Add(ctx, helperTerminal("Build", "hello", nil))
+	first := waitExit()
+	if first.err != nil || first.code != 0 {
+		t.Fatalf("first run exited with code %d, err %v", first.code, first.err)
+	}
+
+	// The session is done, but its exit message has not been delivered yet.
+	// Syncing the state is enough to enable the restart shortcut.
+	_ = m.Focused()
+
+	p := currentTab(m).panes[0]
+	if !p.exited {
+		t.Fatal("pane is not marked as exited")
+	}
+	oldSession := p.session
+	if got, want := p.runID, 1; got != want {
+		t.Fatalf("first run generation = %d, want %d", got, want)
+	}
+	if got, want := m.shortcutHelp(), "r - restart   Ctrl+C - Exit"; got != want {
+		t.Fatalf("shortcut help = %q, want %q", got, want)
+	}
+
+	m.update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+
+	if p.session == oldSession {
+		t.Fatal("restart reused the finished session")
+	}
+	if p.exited {
+		t.Fatal("restarted pane is still marked as exited")
+	}
+	if got, want := p.runID, 2; got != want {
+		t.Fatalf("second run generation = %d, want %d", got, want)
+	}
+
+	// A late exit message from the first run must not finish the restarted pane.
+	m.update(first)
+	if p.exited {
+		t.Fatal("stale exit message finished the restarted pane")
+	}
+
+	second := waitExit()
+	if second.err != nil || second.code != 0 {
+		t.Fatalf("second run exited with code %d, err %v", second.code, second.err)
+	}
+	m.update(second)
+
+	if !p.exited {
+		t.Fatal("pane is not marked as exited after the second run")
+	}
+	view := ansi.Strip(m.view())
+	if !strings.Contains(view, "hello") {
+		t.Fatalf("restarted run produced no output:\n%s", view)
+	}
+	if !strings.Contains(view, "Build (Active, Finished)") {
+		t.Fatalf("restarted pane lost its title or labels:\n%s", view)
 	}
 }

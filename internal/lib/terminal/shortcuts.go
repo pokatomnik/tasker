@@ -11,13 +11,26 @@ type shortcut struct {
 
 // shortcuts returns the list of supported combinations. This is the single
 // source of truth for the hint in the tab bar, so the text does not diverge
-// from actual behavior. The method is declared on Terminals so the hint can
-// be made context-dependent in the future (e.g. separately for a running and
-// an exited pane).
+// from actual behavior. The restart hint is shown only when the focused pane
+// has finished, because that is the only state in which it works.
 func (t *Terminals) shortcuts() []shortcut {
-	return []shortcut{
-		{keys: "Ctrl+C", action: "Exit"},
+	items := make([]shortcut, 0, 2)
+	if t.activePaneFinished() {
+		items = append(items, shortcut{keys: "r", action: "restart"})
 	}
+
+	return append(items, shortcut{keys: "Ctrl+C", action: "Exit"})
+}
+
+// activePaneFinished reports whether the focused pane on the active tab has
+// finished. Called from the UI goroutine or with stateMu held.
+func (t *Terminals) activePaneFinished() bool {
+	tab := t.activeTabLocked()
+	if tab == nil || tab.focus < 0 || tab.focus >= len(tab.panes) {
+		return false
+	}
+
+	return tab.panes[tab.focus].exited
 }
 
 // shortcutHelp builds the hint string from the supported combinations.

@@ -5,25 +5,8 @@ import (
 	"sync"
 
 	"github.com/pokatomnik/tasker/internal/entities/apperrors"
-	"github.com/pokatomnik/tasker/internal/entities/layout"
 	"go.yaml.in/yaml/v4"
 )
-
-type config struct {
-	Tasks        []Task                `yaml:"tasks"`
-	Layout       layout.LayoutStrategy `yaml:"layout"`
-	PanelsPerTab int                   `yaml:"panelsPerTab"`
-}
-
-type Config struct {
-	cfgFn func() (*config, error)
-}
-
-type Task struct {
-	Name string            `yaml:"name"`
-	Cmd  string            `yaml:"cmd"`
-	Env  map[string]string `yaml:"env"`
-}
 
 func parseConfig(source string) (*config, error) {
 	config := &config{}

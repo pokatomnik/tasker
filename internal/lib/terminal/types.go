@@ -1,6 +1,9 @@
 package terminal
 
 import (
+	"context"
+	"io"
+
 	uv "github.com/charmbracelet/ultraviolet"
 )
 
@@ -26,6 +29,11 @@ type session interface {
 	draw(scr uv.Screen, area uv.Rectangle)
 	// done is closed after the command finishes.
 	done() <-chan struct{}
+	// run starts the command and blocks until it finishes.
+	run(ctx context.Context, rd io.Reader, wr io.Writer) (int, error)
+	// restart returns a fresh session for the same command, or nil if the
+	// session cannot be restarted.
+	restart() session
 }
 
 // titleProvider is an optional session capability to report the title
@@ -54,6 +62,8 @@ type pane struct {
 	id       int
 	title    string
 	session  session
+	ctx      context.Context
+	runID    int
 	rect     rect
 	header   rect
 	content  rect
@@ -74,7 +84,6 @@ type tab struct {
 	focus int
 
 	viewIndex int
-	viewOnly  bool
 
 	compactMode bool
 	singlePane  bool

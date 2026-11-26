@@ -53,7 +53,12 @@ func (c *Runner) Run(ctx context.Context, tasks []task.Task) error {
 	})
 
 	for _, task := range tasks {
-		m.Add(ctx, terminal.NewTerminal(task.Name, task.Cmd, task.Env))
+		m.Add(ctx, terminal.NewTerminal(
+			task.Name,
+			task.Cmd.Command,
+			task.Cmd.Args,
+			task.Env,
+		))
 	}
 
 	err := m.Run(ctx)

@@ -79,32 +79,60 @@ layout: golden_ratio
 # How many panels per tab (1–5, default 1)
 panelsPerTab: 3
 
-# The tasks to run
+# The tasks to run.
+# Commands are executed directly, without a shell: use command + args.
 tasks:
   - name: api
-    cmd: go run ./cmd/api
+    cmd:
+      command: go
+      args: ["run", "./cmd/api"]
     env:
       LOG_LEVEL: debug
 
   - name: worker
-    cmd: go run ./cmd/worker
+    cmd:
+      command: go
+      args: ["run", "./cmd/worker"]
     env:
       QUEUE: redis
 
   - name: logs
-    cmd: tail -f /var/log/app.log
+    cmd:
+      command: tail
+      args: ["-f", "/var/log/app.log"]
 ```
 
 ### Config fields
 
-| Field          | Type   | Default        | Description                                                                                                                       |
-| -------------- | ------ | -------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `layout`       | string | `golden_ratio` | Tiling strategy. `golden_ratio` uses the golden ratio for pleasant proportions. `max_fit` maximises the number of visible panels. |
-| `panelsPerTab` | int    | `1`            | Maximum panels shown per tab (clamped to 1–5).                                                                                    |
-| `tasks`        | array  | —              | **Required.** List of tasks to run. Each task needs:                                                                              |
-| `tasks[].name` | string | —              | Display name shown in the panel tab bar.                                                                                          |
-| `tasks[].cmd`  | string | —              | Shell command to execute.                                                                                                         |
-| `tasks[].env`  | object | `{}`           | Environment variables injected into the command.                                                                                  |
+| Field                 | Type             | Default        | Description                                                                                                                       |
+| --------------------- | ---------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `layout`              | string           | `golden_ratio` | Tiling strategy. `golden_ratio` uses the golden ratio for pleasant proportions. `max_fit` maximises the number of visible panels. |
+| `panelsPerTab`        | int              | `1`            | Maximum panels shown per tab (clamped to 1–5).                                                                                    |
+| `tasks`               | array            | —              | **Required.** List of tasks to run. Each task needs:                                                                              |
+| `tasks[].name`        | string           | —              | Display name shown in the panel tab bar.                                                                                          |
+| `tasks[].cmd`         | object           | —              | **Required.** Command definition (`command` + `args`).                                                                            |
+| `tasks[].cmd.command` | string           | —              | Executable name or path. Not a command line; pass arguments via `args`.                                                           |
+| `tasks[].cmd.args`    | array of strings | `[]`           | Arguments passed to the executable verbatim, one argv entry per item.                                                             |
+| `tasks[].env`         | object           | `{}`           | Environment variables injected into the command.                                                                                  |
+
+### Commands and shell
+
+tasker does **not** invoke a shell. `cmd.command` is resolved as an
+executable (the system `PATH` is honoured) and `cmd.args` is passed as
+separate `argv` entries, so shell syntax — pipes, redirections, globbing,
+`$VAR` expansion — is not interpreted. If you need shell features, invoke a
+shell explicitly:
+
+```yaml
+tasks:
+  - name: build
+    cmd:
+      command: sh
+      args: ["-c", "go build ./... | tee build.log"]
+```
+
+On Windows use `cmd.exe` with `["/C", ...]` or PowerShell with
+`["-NoProfile", "-Command", ...]` instead of `sh`.
 
 ### Minimal config
 
@@ -112,8 +140,10 @@ At minimum you need one task:
 
 ```yaml
 tasks:
-  - name: hello
-    cmd: echo "hello world"
+  - name: go-version
+    cmd:
+      command: go
+      args: ["version"]
 ```
 
 ## CLI usage
@@ -131,8 +161,9 @@ There are no subcommands yet — the runner is the primary (and only) command.
 | -------- | ------------------- |
 | `--help` | Show help and exit. |
 
-> **Note:** The config path is hardcoded to `~/.config/tasker/config.yaml`.
-> If the file is missing or contains no tasks, tasker exits with an error.
+> **Note:** The config path is hardcoded to `~/.config/tasker/config.yaml`
+> (`%USERPROFILE%\.config\tasker\config.yaml` on Windows). If the file is
+> missing or contains no tasks, tasker exits with an error.
 
 ## Build targets
 
@@ -175,23 +206,50 @@ cmd/tasker/
 internal/
   controllers/root/controller.go  — cobra root command definition
   entities/
-    task/task.go                  — Task struct (Name, Cmd, Env)
+    task/task.go                  — Task (Name, Cmd{Command, Args}, Env)
     layout/layout_strategy.go     — LayoutStrategy type (golden_ratio / max_fit)
     runconfig/runconfig.go        — RunConfig (PanelsPerTab, LayoutStrategy)
     apperrors/                    — sentinel errors (e.g. ErrNoTasks)
-  use_case/runner/runner.go       — orchestrates terminal.TermUI, adds tasks
-  lib/terminal/                   — Bubble Tea TUI: layout, rendering, input, tabs
+  use_case/runner/runner.go       — orchestrates terminal.Terminals, adds tasks
+  lib/terminal/                   — Bubble Tea TUI: layout, rendering, input, restart, tabs
 ```
 
 The TUI layer (`internal/lib/terminal`) is built on
 [charmbracelet/bubbletea](https://github.com/charmbracelet/bubbletea) and
 handles all the terminal rendering, tab-bar navigation, and panel tiling.
 
+## Restarting a finished task
+
+When the focused panel finishes, its header shows `(Active, Finished)`,
+and the tab bar gains an extra shortcut to the left of
+`Ctrl+C - Exit`:
+
+```
+r - restart   Ctrl+C - Exit
+```
+
+Press `r` (or `R`) to run exactly the same command with the same arguments
+and environment again in that panel. The panel keeps its position and title.
+While the panel is running, `r` is sent to the task as ordinary input.
+
+A finished panel can be focused with a mouse click; the restart hint appears
+only when the focused panel is finished.
+
+## Platform support
+
+| Platform            | Backend | Notes                                                                                                                                                                                                                                                                   |
+| ------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Linux, macOS, \*BSD | PTY     | Full support: the task runs on a real pseudo-terminal, resize is propagated, and Ctrl+C is delivered as SIGINT.                                                                                                                                                         |
+| Windows             | Pipes   | Degraded mode. There is no ConPTY: programs see redirected stdio, so TTY-only/full-screen tools may not render, resize is applied to the layout but not to the child, and Ctrl+C is delivered as a console break event (or as an ETX byte when no console is attached). |
+
+Layout, output rendering, keyboard input, restart and exit handling work on
+every supported platform. tasker never uses a platform shell by itself; see
+[Commands and shell](#commands-and-shell).
+
 ## Requirements
 
 - Go 1.27.3+
-- Linux or macOS (the `termios_*` and `sys_unix` files indicate Unix-only
-  terminal handling; Windows is not supported).
+- Linux, macOS, or Windows (see [Platform support](#platform-support)).
 
 ## License
 

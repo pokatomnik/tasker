@@ -4,20 +4,45 @@ package terminal
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"syscall"
 	"time"
 
+	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
 )
 
 const ptyPollTimeout = int(100 * time.Millisecond / time.Millisecond)
 
+// startCommand starts cmd on a PTY and returns a handle for its I/O.
+func startCommand(cmd *exec.Cmd, cols, rows int) (*ptyHandle, error) {
+	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{
+		Cols: uint16(cols),
+		Rows: uint16(rows),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	handle, err := newPTYHandle(ptmx)
+	if err != nil {
+		killProcessGroup(cmd.Process)
+		_ = ptmx.Close()
+		_ = cmd.Wait()
+		return nil, fmt.Errorf("pty: %w", err)
+	}
+
+	return handle, nil
+}
+
 // ptyHandle is non-blocking PTY I/O. Thanks to poll, the read and
 // write loops can be stopped via stop even if the child keeps the slave open.
 type ptyHandle struct {
-	fd int
+	fd   int
+	file *os.File
 }
 
 func newPTYHandle(f *os.File) (*ptyHandle, error) {
@@ -25,7 +50,7 @@ func newPTYHandle(f *os.File) (*ptyHandle, error) {
 	if err := unix.SetNonblock(fd, true); err != nil {
 		return nil, err
 	}
-	return &ptyHandle{fd: fd}, nil
+	return &ptyHandle{fd: fd, file: f}, nil
 }
 
 func (h *ptyHandle) Read(p []byte, stop <-chan struct{}) (int, error) {
@@ -94,6 +119,12 @@ func (h *ptyHandle) Write(p []byte, stop <-chan struct{}, urgent func() []byte) 
 	return written, nil
 }
 
+// tryInterrupt reports whether Ctrl+C can be delivered out of band. Unix
+// delivers it by writing to the PTY, so the input queue is used instead.
+func (h *ptyHandle) tryInterrupt([]byte) bool {
+	return false
+}
+
 // interrupt tries to deliver the control sequence (Ctrl+C) as early as
 // possible. If the PTY buffer is full but ISIG is enabled, send SIGINT
 // to the foreground group directly.
@@ -158,18 +189,10 @@ func waitFD(fd int, events int16, stop <-chan struct{}) error {
 	return err
 }
 
-func isStopped(stop <-chan struct{}) bool {
-	select {
-	case <-stop:
-		return true
-	default:
-		return false
-	}
-}
-
 // setSize changes the PTY size via SyscallConn without switching the file
 // to blocking mode by calling File.Fd().
-func setSize(f *os.File, cols, rows int) error {
+func (h *ptyHandle) setSize(cols, rows int) error {
+	f := h.file
 	conn, err := f.SyscallConn()
 	if err != nil {
 		return err
@@ -186,6 +209,11 @@ func setSize(f *os.File, cols, rows int) error {
 	}
 
 	return ioctlErr
+}
+
+// Close closes the PTY master.
+func (h *ptyHandle) Close() error {
+	return h.file.Close()
 }
 
 // killProcessGroup kills the processes remaining in the terminal's group.

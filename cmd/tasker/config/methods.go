@@ -13,9 +13,13 @@ func (c *Config) GetTasks() ([]task.Task, error) {
 	result := make([]task.Task, 0, len(config.Tasks))
 
 	for _, t := range config.Tasks {
+		cmd := task.Cmd{
+			Command: t.Cmd.Command,
+			Args:    t.Cmd.Args,
+		}
 		result = append(result, task.Task{
 			Name: t.Name,
-			Cmd:  t.Cmd,
+			Cmd:  cmd,
 			Env:  t.Env,
 		})
 	}

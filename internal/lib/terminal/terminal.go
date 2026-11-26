@@ -8,13 +8,13 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/vt"
-	"github.com/creack/pty"
 )
 
 const (
@@ -22,18 +22,20 @@ const (
 	defaultHeight = 24
 )
 
-// Terminal is a single terminal. The command is started in a separate PTY and
-// its output is parsed by a virtual emulator so it can be drawn
-// inside the rectangle allocated to the terminal.
+// Terminal is a single terminal. The command is started on a platform-specific
+// backend (a PTY on Unix, plain pipes on Windows) and its output is parsed by a
+// virtual emulator so it can be drawn inside the rectangle allocated to the
+// terminal.
 type Terminal struct {
-	title string
-	cmd   string
-	env   map[string]string
+	title   string
+	command string
+	args    []string
+	env     map[string]string
 
 	mu      sync.Mutex
 	width   int
 	height  int
-	ptmx    *os.File
+	handle  *ptyHandle
 	input   *inputQueue
 	running bool
 
@@ -48,11 +50,12 @@ type Terminal struct {
 	inputPipeOnce sync.Once
 }
 
-// NewTerminal creates a terminal for the command cmd with the given title.
-// The title is shown in the pane header before the (Active)/(Finished) label.
+// NewTerminal creates a terminal for command with the given title and args.
+// The title is shown in the pane header together with the status labels.
+// command is executed directly, without a shell; args are passed verbatim.
 // env extends the parent process environment: same-named variables are
 // overridden, new ones are added, and the rest are inherited. nil may be passed.
-func NewTerminal(title, cmd string, env map[string]string) *Terminal {
+func NewTerminal(title, command string, args []string, env map[string]string) *Terminal {
 	var copied map[string]string
 	if len(env) > 0 {
 		copied = make(map[string]string, len(env))
@@ -60,13 +63,14 @@ func NewTerminal(title, cmd string, env map[string]string) *Terminal {
 	}
 
 	return &Terminal{
-		title:  title,
-		cmd:    cmd,
-		env:    copied,
-		width:  defaultWidth,
-		height: defaultHeight,
-		screen: vt.NewSafeEmulator(defaultWidth, defaultHeight),
-		doneCh: make(chan struct{}),
+		title:   title,
+		command: command,
+		args:    slices.Clone(args),
+		env:     copied,
+		width:   defaultWidth,
+		height:  defaultHeight,
+		screen:  vt.NewSafeEmulator(defaultWidth, defaultHeight),
+		doneCh:  make(chan struct{}),
 	}
 }
 
@@ -75,13 +79,19 @@ func (t *Terminal) terminalTitle() string {
 	return t.title
 }
 
-// run starts cmd inside the terminal and returns an error.
+// restart returns a fresh terminal for the same command, arguments and
+// environment. The new terminal has its own emulator and done channel.
+func (t *Terminal) restart() session {
+	return NewTerminal(t.title, t.command, t.args, t.env)
+}
+
+// run starts the configured command inside the terminal and returns an error.
 // rd and wr are streams similar to stdin/stdout; wr receives all output.
-// cmd is the command to run.
 // The terminal runs only within its allotted rectangle and cannot go beyond its bounds.
 //
-// The command is started via "sh -c", so cmd may be composite.
-// Since the PTY merges stdout and stderr, all output arrives in wr.
+// The command is executed directly with its arguments (no shell), so shell
+// metacharacters are not interpreted.
+// stdout and stderr are merged, so all output arrives in wr.
 // If rd is nil, input can be sent via Write.
 // If rd implements io.Closer, Run closes it on completion to
 // unblock reading; to retain ownership, pass io.NopCloser.
@@ -101,28 +111,17 @@ func (t *Terminal) run(ctx context.Context, rd io.Reader, wr io.Writer) (code in
 		defer func() { _ = closer.Close() }()
 	}
 
-	cmd := exec.CommandContext(ctx, "sh", "-c", t.cmd)
+	cmd := exec.CommandContext(ctx, t.command, t.args...)
 	cmd.Env = buildEnv(t.env)
 
-	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{
-		Cols: uint16(width),
-		Rows: uint16(height),
-	})
+	handle, err := startCommand(cmd, width, height)
 	if err != nil {
-		return -1, fmt.Errorf("terminal: start %q: %w", t.cmd, err)
-	}
-
-	handle, err := newPTYHandle(ptmx)
-	if err != nil {
-		killProcessGroup(cmd.Process)
-		_ = ptmx.Close()
-		_ = cmd.Wait()
-		return -1, fmt.Errorf("terminal: pty: %w", err)
+		return -1, fmt.Errorf("terminal: start %q: %w", strings.Join(cmd.Args, " "), err)
 	}
 
 	// Input and emulator responses go through a single queue and a single writer.
-	// Non-blocking I/O allows stopping the loops via stop even
-	// if the child holds the slave side of the PTY open.
+	// Reads honour stop so shutdown does not depend on the child closing its
+	// side of the PTY/pipe.
 	writeStop := make(chan struct{})
 	readStop := make(chan struct{})
 	input := newInputQueue()
@@ -137,7 +136,7 @@ func (t *Terminal) run(ctx context.Context, rd io.Reader, wr io.Writer) (code in
 
 	t.mu.Lock()
 	t.input = input
-	t.ptmx = ptmx
+	t.handle = handle
 	// Apply the current size: a Resize could have happened while starting.
 	t.resizeLocked(t.width, t.height)
 	t.mu.Unlock()
@@ -160,7 +159,7 @@ func (t *Terminal) run(ctx context.Context, rd io.Reader, wr io.Writer) (code in
 
 	waitErr := cmd.Wait()
 
-	// Terminate the session's background processes to free the slave PTY.
+	// Terminate the session's background processes (Unix) to free the slave PTY.
 	killProcessGroup(cmd.Process)
 
 	// Stop receiving input and detach the emulator from InputPipe before
@@ -172,7 +171,7 @@ func (t *Terminal) run(ctx context.Context, rd io.Reader, wr io.Writer) (code in
 	t.closeInputPipe()
 	close(writeStop)
 
-	// First let pump finish reading the remaining PTY output, and only then
+	// First let pump finish reading the remaining output, and only then
 	// stop reading.
 	select {
 	case <-readDone:
@@ -188,7 +187,7 @@ func (t *Terminal) run(ctx context.Context, rd io.Reader, wr io.Writer) (code in
 	case <-inputDone:
 	case <-time.After(250 * time.Millisecond):
 	}
-	_ = ptmx.Close()
+	_ = handle.Close()
 	select {
 	case <-responsesDone:
 	case <-time.After(250 * time.Millisecond):
@@ -424,6 +423,7 @@ func (q *inputQueue) close() {
 func (t *Terminal) write(p []byte) (int, error) {
 	t.mu.Lock()
 	input := t.input
+	handle := t.handle
 	t.mu.Unlock()
 
 	if input == nil {
@@ -433,6 +433,12 @@ func (t *Terminal) write(p []byte) (int, error) {
 	data := append([]byte(nil), p...)
 
 	if len(data) == 1 && data[0] == 0x03 {
+		// Some backends can deliver Ctrl+C out of band, without waiting for
+		// the input writer (which may be blocked on a full stdin pipe).
+		if handle != nil && handle.tryInterrupt(data) {
+			return len(p), nil
+		}
+
 		if !input.interrupt(data) {
 			return 0, errors.New("terminal: not running")
 		}
@@ -465,8 +471,8 @@ func (t *Terminal) resizeLocked(width, height int) {
 	t.screen.Resize(width, height)
 	t.emuMu.Unlock()
 
-	if t.ptmx != nil {
-		_ = setSize(t.ptmx, width, height)
+	if t.handle != nil {
+		_ = t.handle.setSize(width, height)
 	}
 }
 
@@ -550,6 +556,16 @@ func clampSize(v int) int {
 		return 65535
 	}
 	return v
+}
+
+// isStopped reports whether the stop channel has been closed.
+func isStopped(stop <-chan struct{}) bool {
+	select {
+	case <-stop:
+		return true
+	default:
+		return false
+	}
 }
 
 // buildEnv merges the parent process environment with the terminal's env.

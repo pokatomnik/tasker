@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -363,12 +362,37 @@ func bubbleTeaKey(t *testing.T, seq string) tea.KeyMsg {
 	}
 }
 
-func TestTerminalRunOutput(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("pty is not supported on windows")
-	}
+func TestTerminalRestartPreservesCommand(t *testing.T) {
+	term := NewTerminal("Build", "go", []string{"run", "./cmd/api"}, map[string]string{
+		"LOG_LEVEL": "debug",
+	})
 
-	term := NewTerminal("", "printf hello", nil)
+	fresh, ok := term.restart().(*Terminal)
+	if !ok {
+		t.Fatalf("restart returned %T, want *Terminal", term.restart())
+	}
+	if fresh == term {
+		t.Fatal("restart returned the same terminal")
+	}
+	if fresh.title != term.title {
+		t.Fatalf("title = %q, want %q", fresh.title, term.title)
+	}
+	if fresh.command != term.command {
+		t.Fatalf("command = %q, want %q", fresh.command, term.command)
+	}
+	if len(fresh.args) != 2 || fresh.args[0] != "run" || fresh.args[1] != "./cmd/api" {
+		t.Fatalf("args = %q, want %q", fresh.args, term.args)
+	}
+	if got := fresh.env["LOG_LEVEL"]; got != "debug" {
+		t.Fatalf("env LOG_LEVEL = %q, want %q", got, "debug")
+	}
+	if fresh.done() == term.done() {
+		t.Fatal("restarted terminal shares the done channel")
+	}
+}
+
+func TestTerminalRunOutput(t *testing.T) {
+	term := helperTerminal("", "hello", nil)
 	term.resize(40, 10)
 
 	var out bytes.Buffer
@@ -393,16 +417,33 @@ func TestTerminalRunOutput(t *testing.T) {
 	}
 }
 
-func TestTerminalRunInput(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("pty is not supported on windows")
-	}
-
-	term := NewTerminal("", "head -n 1", nil)
-	term.resize(40, 10)
+func TestTerminalPassesArgsVerbatim(t *testing.T) {
+	term := NewTerminal("", os.Args[0], []string{"one", "two words", "", "a|b"}, map[string]string{
+		helperEnv:     helperValue,
+		helperPayload: "args",
+	})
+	term.resize(80, 10)
 
 	var out bytes.Buffer
-	code, err := term.run(testContext(t), strings.NewReader("hello\n"), &out)
+	if _, err := term.run(testContext(t), nil, &out); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	want := `ARGS:["one" "two words" "" "a|b"]:END`
+	if got := out.String(); !strings.Contains(got, want) {
+		t.Fatalf("output = %q, want it to contain %q", got, want)
+	}
+}
+
+func TestTerminalRunInput(t *testing.T) {
+	term := helperTerminal("", "stdin", nil)
+	term.resize(40, 10)
+
+	ctx := testContext(t)
+	out := newReadyWriter()
+	rd := &waitReader{ready: out.ready, stop: ctx.Done(), r: strings.NewReader("hello\n")}
+
+	code, err := term.run(ctx, rd, out)
 	if err != nil {
 		t.Fatalf("Run returned error: %v", err)
 	}
@@ -415,21 +456,24 @@ func TestTerminalRunInput(t *testing.T) {
 }
 
 func TestTerminalRunContextCancel(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("pty is not supported on windows")
-	}
-
-	term := NewTerminal("", "sleep 30", nil)
+	term := helperTerminal("", "sleep", nil)
 	term.resize(40, 10)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	out := newReadyWriter()
 	errs := make(chan error, 1)
 	go func() {
-		_, err := term.run(ctx, nil, nil)
+		_, err := term.run(ctx, nil, out)
 		errs <- err
 	}()
+
+	select {
+	case <-out.ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("helper did not become ready")
+	}
 
 	cancel()
 
@@ -444,7 +488,7 @@ func TestTerminalRunContextCancel(t *testing.T) {
 }
 
 func TestTerminalDrawClipsToArea(t *testing.T) {
-	term := NewTerminal("", "", nil)
+	term := NewTerminal("", "", nil, nil)
 	term.resize(20, 5)
 
 	const content = "01234567890123456789\r\nABCDEFGHIJKLMNOPQRST\r\n"
@@ -469,7 +513,7 @@ func TestTerminalDrawClipsToArea(t *testing.T) {
 }
 
 func TestTerminalDrawClipsToOffsetArea(t *testing.T) {
-	term := NewTerminal("", "", nil)
+	term := NewTerminal("", "", nil, nil)
 	term.resize(20, 5)
 
 	const content = "01234567890123456789\r\nABCDEFGHIJKLMNOPQRST\r\n"
@@ -499,7 +543,7 @@ func TestTerminalDrawClipsToOffsetArea(t *testing.T) {
 }
 
 func TestTerminalDrawKeepsWideCells(t *testing.T) {
-	term := NewTerminal("", "", nil)
+	term := NewTerminal("", "", nil, nil)
 	term.resize(10, 2)
 
 	if _, err := term.screen.Write([]byte("世界")); err != nil {
@@ -515,7 +559,7 @@ func TestTerminalDrawKeepsWideCells(t *testing.T) {
 }
 
 func TestTerminalDrawWithCursorSnapshot(t *testing.T) {
-	term := NewTerminal("", "", nil)
+	term := NewTerminal("", "", nil, nil)
 	term.resize(20, 5)
 
 	if _, err := term.screen.Write([]byte("hi")); err != nil {
@@ -537,7 +581,7 @@ func TestTerminalDrawWithCursorSnapshot(t *testing.T) {
 }
 
 func TestTerminalDrawWithCursorHidden(t *testing.T) {
-	term := NewTerminal("", "", nil)
+	term := NewTerminal("", "", nil, nil)
 	term.resize(20, 5)
 
 	if _, err := term.screen.Write([]byte("hi\x1b[?25l")); err != nil {
@@ -569,11 +613,7 @@ func (b *blockingReadCloser) Close() error {
 }
 
 func TestTerminalRunClosesInputReader(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("pty is not supported on windows")
-	}
-
-	term := NewTerminal("", "printf hi", nil)
+	term := helperTerminal("", "hi", nil)
 	rd := newBlockingReadCloser()
 
 	done := make(chan error, 1)
@@ -645,7 +685,7 @@ func TestInputQueueLimit(t *testing.T) {
 }
 
 func TestTerminalResize(t *testing.T) {
-	term := NewTerminal("", "", nil)
+	term := NewTerminal("", "", nil, nil)
 	term.resize(10, 5)
 
 	term.mu.Lock()
@@ -664,7 +704,7 @@ func TestTerminalResize(t *testing.T) {
 }
 
 func TestTerminalWriteBeforeRun(t *testing.T) {
-	term := NewTerminal("", "", nil)
+	term := NewTerminal("", "", nil, nil)
 	if _, err := term.write([]byte("x")); err == nil {
 		t.Fatal("Write before Run returned nil error")
 	}
@@ -727,13 +767,9 @@ func TestBuildEnvSkipsInvalidKeys(t *testing.T) {
 }
 
 func TestTerminalUsesEnv(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("pty is not supported on windows")
-	}
-
 	t.Setenv("TASKER_PARENT", "parent-value")
 
-	term := NewTerminal("", `printf '%s|%s' "$TASKER_PARENT" "$TASKER_CHILD"`, map[string]string{
+	term := helperTerminal("", "env", map[string]string{
 		"TASKER_CHILD": "child-value",
 	})
 	term.resize(80, 10)
@@ -749,13 +785,9 @@ func TestTerminalUsesEnv(t *testing.T) {
 }
 
 func TestTerminalEnvOverridesParent(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("pty is not supported on windows")
-	}
-
 	t.Setenv("TASKER_OVERRIDE", "parent")
 
-	term := NewTerminal("", `printf '%s' "$TASKER_OVERRIDE"`, map[string]string{
+	term := helperTerminal("", "env-override", map[string]string{
 		"TASKER_OVERRIDE": "child",
 	})
 	term.resize(80, 10)

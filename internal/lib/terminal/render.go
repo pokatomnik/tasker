@@ -60,9 +60,12 @@ var separatorColor = color.RGBA{R: 0x9D, G: 0x4E, B: 0xFF, A: 0xFF}
 const maxTitleLength = 10
 
 // drawPaneStatus labels panes: exited ones as (Finished), the active one as
-// (Active). The pane title, if any, is shown before the label and also on a
-// running inactive pane that has no label. If the header is too narrow, the
-// title is dropped and then a short marker * is drawn instead of the label.
+// (Active). A pane can be both: when the focused pane has finished it keeps
+// the focus so it can be restarted, and the combined status (Active, Finished)
+// is shown. The pane title,
+// if any, is shown before the labels and also on a running inactive pane that
+// has no label. If the header is too narrow, the title is dropped and then a
+// short marker * is drawn instead of the labels.
 func (t *Terminals) drawPaneStatus(tab *tab, scr *uv.ScreenBuffer) {
 	for i, p := range tab.panes {
 		if p.header.W <= 0 || p.header.H <= 0 {
@@ -71,10 +74,12 @@ func (t *Terminals) drawPaneStatus(tab *tab, scr *uv.ScreenBuffer) {
 
 		var label string
 		switch {
-		case p.exited:
-			label = "(Finished)"
+		case i == tab.focus && p.exited:
+			label = "(Active, Finished)"
 		case i == tab.focus:
 			label = "(Active)"
+		case p.exited:
+			label = "(Finished)"
 		}
 
 		text := paneHeaderText(p.title, label)
