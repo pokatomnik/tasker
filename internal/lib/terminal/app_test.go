@@ -17,7 +17,8 @@ import (
 // fakeSession is a test session that records input and draws
 // the given character over its entire area.
 type fakeSession struct {
-	fill string
+	fill  string
+	title string
 
 	mu            sync.Mutex
 	written       []byte
@@ -27,6 +28,14 @@ type fakeSession struct {
 
 func newFake(fill string) *fakeSession {
 	return &fakeSession{fill: fill, doneCh: make(chan struct{})}
+}
+
+func newFakeTitled(title, fill string) *fakeSession {
+	return &fakeSession{fill: fill, title: title, doneCh: make(chan struct{})}
+}
+
+func (f *fakeSession) terminalTitle() string {
+	return f.title
 }
 
 func currentTab(m *Terminals) *tab {
@@ -86,7 +95,7 @@ func newTestTerminals(t *testing.T, str Strategy, n int) (*Terminals, []*fakeSes
 	m.update(tea.WindowSizeMsg{Width: 80, Height: 24})
 
 	sessions := make([]*fakeSession, 0, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		s := newFake(string(rune('A' + i)))
 		m.addSession(s)
 		sessions = append(sessions, s)
@@ -260,6 +269,17 @@ func TestKeyboardGoesToFocusedTerminal(t *testing.T) {
 	}
 	if got, want := sessions[0].input(), "a"; got != want {
 		t.Fatalf("first terminal received %q, want %q", got, want)
+	}
+}
+
+func TestKeyF10QuitsLikeAFunctionKey(t *testing.T) {
+	m, sessions := newTestTerminals(t, MaxFit, 1)
+
+	// htop and similar full-screen applications listen for the F10 sequence.
+	m.update(tea.KeyMsg{Type: tea.KeyF10})
+
+	if got, want := sessions[0].input(), "\x1b[21~"; got != want {
+		t.Fatalf("terminal received %q, want %q", got, want)
 	}
 }
 
@@ -623,6 +643,138 @@ func TestFinishedPaneLabelUsesMarkerWhenNarrow(t *testing.T) {
 	}
 }
 
+func TestPaneTitleShownBeforeLabel(t *testing.T) {
+	m := New(MaxFit)
+	m.update(tea.WindowSizeMsg{Width: 60, Height: 16})
+	m.addSession(newFakeTitled("Build", "A"))
+
+	lines := strings.Split(ansi.Strip(m.view()), "\n")
+	// The title and the label are centered together in the header line.
+	want := "│" + strings.Repeat(" ", 22) + "Build (Active)" + strings.Repeat(" ", 22) + "│"
+	if lines[3] != want {
+		t.Fatalf("header line = %q, want %q", lines[3], want)
+	}
+}
+
+func TestPaneTitleShownBeforeFinishedLabel(t *testing.T) {
+	m := New(MaxFit)
+	m.update(tea.WindowSizeMsg{Width: 60, Height: 16})
+	m.addSession(newFakeTitled("Build", "A"))
+
+	m.update(exitMsg{id: currentTab(m).panes[0].id})
+
+	view := ansi.Strip(m.view())
+	if !strings.Contains(view, "Build (Finished)") {
+		t.Fatalf("finished pane header lacks title and label:\n%s", view)
+	}
+}
+
+func TestPaneTitleDroppedWhenHeaderNarrow(t *testing.T) {
+	m := New(MaxFit)
+	m.update(tea.WindowSizeMsg{Width: 24, Height: 12})
+	m.addSession(newFakeTitled("Build", "A"))
+	m.addSession(newFake("B"))
+
+	view := ansi.Strip(m.view())
+	if strings.Contains(view, "Build") {
+		t.Fatalf("narrow header should not show the title:\n%s", view)
+	}
+	if !strings.Contains(view, "(Active)") {
+		t.Fatalf("narrow header lost the label:\n%s", view)
+	}
+}
+
+func TestPaneTitleShownForInactiveRunningPane(t *testing.T) {
+	m := New(MaxFit)
+	m.update(tea.WindowSizeMsg{Width: 60, Height: 16})
+	m.addSession(newFakeTitled("Alpha", "A"))
+	m.addSession(newFakeTitled("Beta", "B"))
+
+	lines := strings.Split(ansi.Strip(m.view()), "\n")
+	// The inactive running pane shows only its title, centered in the header.
+	want := "│ " +
+		strings.Repeat(" ", 6) + "Alpha (Active)" + strings.Repeat(" ", 7) +
+		" │ " +
+		strings.Repeat(" ", 11) + "Beta" + strings.Repeat(" ", 11) +
+		" │"
+	if lines[3] != want {
+		t.Fatalf("header line = %q, want %q", lines[3], want)
+	}
+}
+
+func TestPaneTitleDroppedForInactiveNarrowPane(t *testing.T) {
+	m := New(MaxFit)
+	m.update(tea.WindowSizeMsg{Width: 24, Height: 12})
+	m.addSession(newFake("A"))
+	m.addSession(newFakeTitled("Very Long Title", "B"))
+
+	view := ansi.Strip(m.view())
+	if strings.Contains(view, "Very Lo") {
+		t.Fatalf("narrow header should not show the title:\n%s", view)
+	}
+	if strings.Contains(view, "*") {
+		t.Fatalf("title-only header must not show the marker:\n%s", view)
+	}
+}
+
+func TestPaneTitleCenteredWithWideRunes(t *testing.T) {
+	m := New(MaxFit)
+	m.update(tea.WindowSizeMsg{Width: 60, Height: 16})
+	m.addSession(newFakeTitled("世界", "A"))
+
+	lines := strings.Split(ansi.Strip(m.view()), "\n")
+	// "世界" occupies 4 columns, so the whole header is 13 columns wide.
+	want := "│" + strings.Repeat(" ", 22) + "世界 (Active)" + strings.Repeat(" ", 23) + "│"
+	if lines[3] != want {
+		t.Fatalf("header line = %q, want %q", lines[3], want)
+	}
+}
+
+func TestPaneTitleWithEmojiGrapheme(t *testing.T) {
+	m := New(MaxFit)
+	m.update(tea.WindowSizeMsg{Width: 60, Height: 16})
+	m.addSession(newFakeTitled("👩‍💻", "A"))
+
+	lines := strings.Split(ansi.Strip(m.view()), "\n")
+	// The emoji ZWJ sequence is one grapheme 2 columns wide, so the header
+	// "👩‍💻 (Active)" occupies 11 columns and stays intact.
+	want := "│" + strings.Repeat(" ", 23) + "👩‍💻 (Active)" + strings.Repeat(" ", 24) + "│"
+	if lines[3] != want {
+		t.Fatalf("header line = %q, want %q", lines[3], want)
+	}
+}
+
+func TestSanitizeTitle(t *testing.T) {
+	if got, want := sanitizeTitle("a\nb\tc"), "a b c"; got != want {
+		t.Fatalf("sanitizeTitle = %q, want %q", got, want)
+	}
+	if got, want := sanitizeTitle("plain title"), "plain title"; got != want {
+		t.Fatalf("sanitizeTitle = %q, want %q", got, want)
+	}
+}
+
+func TestTruncateTitle(t *testing.T) {
+	tests := []struct {
+		name  string
+		title string
+		want  string
+	}{
+		{name: "empty", title: "", want: ""},
+		{name: "fits", title: "Short", want: "Short"},
+		{name: "at limit", title: "1234567", want: "1234567"},
+		{name: "too long", title: "12345678", want: "1234567..."},
+		{name: "long", title: "Very Long Title", want: "Very Lo..."},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := truncateTitle(tt.title); got != tt.want {
+				t.Fatalf("truncateTitle(%q) = %q, want %q", tt.title, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestShortcutHelpText(t *testing.T) {
 	m := New(MaxFit)
 	if got, want := m.shortcutHelp(), "Ctrl+C - Exit"; got != want {
@@ -636,7 +788,7 @@ func TestShortcutHelpRightAligned(t *testing.T) {
 	m.addSession(newFake("A"))
 
 	raw := m.view()
-	row := strings.Split(ansi.Strip(raw), "\n")[0]
+	row, _, _ := strings.Cut(ansi.Strip(raw), "\n")
 	if !strings.HasSuffix(row, "Ctrl+C - Exit") {
 		t.Fatalf("tab bar = %q, want suffix %q", row, "Ctrl+C - Exit")
 	}
@@ -650,7 +802,7 @@ func TestShortcutHelpHiddenWhenNarrow(t *testing.T) {
 	m.update(tea.WindowSizeMsg{Width: 12, Height: 6})
 	m.addSession(newFake("A"))
 
-	row := strings.Split(ansi.Strip(m.view()), "\n")[0]
+	row, _, _ := strings.Cut(ansi.Strip(m.view()), "\n")
 	if strings.Contains(row, "Ctrl+C") {
 		t.Fatalf("help should be hidden in a narrow bar: %q", row)
 	}
@@ -664,7 +816,7 @@ func TestShortcutHelpDoesNotHideFittingTabs(t *testing.T) {
 	m.addSession(newFake("A"))
 	m.addSession(newFake("B"))
 
-	row := strings.Split(ansi.Strip(m.view()), "\n")[0]
+	row, _, _ := strings.Cut(ansi.Strip(m.view()), "\n")
 	if !strings.Contains(row, " 2") {
 		t.Fatalf("second tab should stay visible: %q", row)
 	}
@@ -782,14 +934,14 @@ func TestAddConcurrentWithView(t *testing.T) {
 
 	go func() {
 		defer wg.Done()
-		for i := 0; i < 20; i++ {
+		for range 20 {
 			m.addSession(newFake("X"))
 		}
 	}()
 
 	go func() {
 		defer wg.Done()
-		for i := 0; i < 20; i++ {
+		for range 20 {
 			_ = m.view()
 			_ = m.Focused()
 		}
@@ -978,7 +1130,7 @@ func TestOutputWriterDoesNotBlock(t *testing.T) {
 	go func() {
 		defer close(done)
 		w := outputWriter{t: m}
-		for i := 0; i < 1000; i++ {
+		for range 1000 {
 			if _, err := w.Write([]byte("x")); err != nil {
 				return
 			}
@@ -1078,7 +1230,7 @@ func TestAutoTabsCreateAndSwitch(t *testing.T) {
 		}
 	}
 
-	if row := strings.Split(ansi.Strip(m.view()), "\n")[0]; !strings.HasPrefix(row, "[1] 2  3") {
+	if row, _, _ := strings.Cut(ansi.Strip(m.view()), "\n"); !strings.HasPrefix(row, "[1] 2  3") {
 		t.Fatalf("tab bar = %q, want prefix %q", row, "[1] 2  3")
 	}
 
@@ -1087,7 +1239,7 @@ func TestAutoTabsCreateAndSwitch(t *testing.T) {
 	if got, want := m.active, 2; got != want {
 		t.Fatalf("active tab after click = %d, want %d", got, want)
 	}
-	if row := strings.Split(ansi.Strip(m.view()), "\n")[0]; !strings.HasPrefix(row, " 1  2 [3]") {
+	if row, _, _ := strings.Cut(ansi.Strip(m.view()), "\n"); !strings.HasPrefix(row, " 1  2 [3]") {
 		t.Fatalf("tab bar = %q, want prefix %q", row, " 1  2 [3]")
 	}
 }
@@ -1142,7 +1294,7 @@ func TestTabsNotRemovedOnExit(t *testing.T) {
 	if got := m.runningCount(); got != 0 {
 		t.Fatalf("running count = %d, want 0", got)
 	}
-	if row := strings.Split(ansi.Strip(m.view()), "\n")[0]; !strings.HasPrefix(row, "[1] 2  3") {
+	if row, _, _ := strings.Cut(ansi.Strip(m.view()), "\n"); !strings.HasPrefix(row, "[1] 2  3") {
 		t.Fatalf("tab bar = %q, want prefix %q", row, "[1] 2  3")
 	}
 
@@ -1159,7 +1311,7 @@ func TestTabBarKeepsActiveTabVisible(t *testing.T) {
 	m := NewWithConfig(Config{Strategy: MaxFit, MaxPanelsPerTab: 1})
 	m.update(tea.WindowSizeMsg{Width: 10, Height: 6})
 
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		m.addSession(newFake("A"))
 	}
 
@@ -1173,7 +1325,7 @@ func TestTabBarKeepsActiveTabVisible(t *testing.T) {
 	m.active = 9
 	m.update(tea.WindowSizeMsg{Width: 10, Height: 6})
 
-	row := strings.Split(ansi.Strip(m.view()), "\n")[0]
+	row, _, _ := strings.Cut(ansi.Strip(m.view()), "\n")
 	if !strings.Contains(row, "[10]") {
 		t.Fatalf("active tab is not visible in %q", row)
 	}
@@ -1190,7 +1342,7 @@ func TestTabBarOverflowAllowsReachingAllTabs(t *testing.T) {
 	if got, want := m.active, 0; got != want {
 		t.Fatalf("active tab = %d, want %d", got, want)
 	}
-	if row := strings.Split(ansi.Strip(m.view()), "\n")[0]; !strings.Contains(row, "[1]") {
+	if row, _, _ := strings.Cut(ansi.Strip(m.view()), "\n"); !strings.Contains(row, "[1]") {
 		t.Fatalf("active tab is not visible in %q", row)
 	}
 
@@ -1200,7 +1352,7 @@ func TestTabBarOverflowAllowsReachingAllTabs(t *testing.T) {
 	if got, want := m.active, 2; got != want {
 		t.Fatalf("active tab after click = %d, want %d", got, want)
 	}
-	if row := strings.Split(ansi.Strip(m.view()), "\n")[0]; !strings.Contains(row, "[3]") {
+	if row, _, _ := strings.Cut(ansi.Strip(m.view()), "\n"); !strings.Contains(row, "[3]") {
 		t.Fatalf("active tab is not visible in %q", row)
 	}
 
@@ -1244,7 +1396,7 @@ func TestTruncatedTabShowsDigitAndIsClickable(t *testing.T) {
 		t.Fatalf("active tab = %d, want %d", got, want)
 	}
 
-	row := strings.Split(ansi.Strip(m.view()), "\n")[0]
+	row, _, _ := strings.Cut(ansi.Strip(m.view()), "\n")
 	if want := "[1] 2 3"; row != want {
 		t.Fatalf("tab bar = %q, want %q", row, want)
 	}
@@ -1261,7 +1413,7 @@ func TestSingleColumnTabBarShowsDigit(t *testing.T) {
 	m.update(tea.WindowSizeMsg{Width: 1, Height: 6})
 	m.addSession(newFake("A"))
 
-	row := strings.Split(ansi.Strip(m.view()), "\n")[0]
+	row, _, _ := strings.Cut(ansi.Strip(m.view()), "\n")
 	if row != "1" {
 		t.Fatalf("single-column tab bar = %q, want %q", row, "1")
 	}
@@ -1277,13 +1429,13 @@ func TestSingleColumnTabBarScrollAndClick(t *testing.T) {
 	if got, want := m.active, 0; got != want {
 		t.Fatalf("active tab = %d, want %d", got, want)
 	}
-	if row := strings.Split(ansi.Strip(m.view()), "\n")[0]; row != "1" {
+	if row, _, _ := strings.Cut(ansi.Strip(m.view()), "\n"); row != "1" {
 		t.Fatalf("tab bar = %q, want %q", row, "1")
 	}
 
 	// Scroll to the second tab and activate it with a click.
 	m.update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonWheelDown, X: 0, Y: 0})
-	if row := strings.Split(ansi.Strip(m.view()), "\n")[0]; row != "2" {
+	if row, _, _ := strings.Cut(ansi.Strip(m.view()), "\n"); row != "2" {
 		t.Fatalf("tab bar after wheel down = %q, want %q", row, "2")
 	}
 
@@ -1394,7 +1546,7 @@ func TestWaitReturnsAfterTerminalsExit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	m.Add(ctx, NewTerminal("printf hi", nil))
+	m.Add(ctx, NewTerminal("", "printf hi", nil))
 
 	done := make(chan struct{})
 	go func() {
@@ -1429,7 +1581,7 @@ func TestAddRunsTerminalAndKeepsPaneOnExit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	m.Add(ctx, NewTerminal("printf hi", nil))
+	m.Add(ctx, NewTerminal("", "printf hi", nil))
 	if len(currentTab(m).panes) != 1 {
 		t.Fatalf("got %d panes, want 1", len(currentTab(m).panes))
 	}
@@ -1460,5 +1612,27 @@ func TestAddRunsTerminalAndKeepsPaneOnExit(t *testing.T) {
 		case <-timeout:
 			t.Fatal("timed out waiting for terminal to exit")
 		}
+	}
+}
+
+func TestAddKeepsTerminalTitle(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("pty is not supported on windows")
+	}
+
+	m := New(MaxFit)
+	m.update(tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	m.Add(ctx, NewTerminal("Build", "printf hi", nil))
+	if got, want := currentTab(m).panes[0].title, "Build"; got != want {
+		t.Fatalf("pane title = %q, want %q", got, want)
+	}
+	m.Wait()
+
+	if view := ansi.Strip(m.view()); !strings.Contains(view, "Build (Finished)") {
+		t.Fatalf("view lost the terminal title:\n%s", view)
 	}
 }

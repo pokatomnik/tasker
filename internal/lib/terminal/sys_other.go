@@ -25,7 +25,7 @@ func (h *ptyHandle) Write(p []byte, stop <-chan struct{}, urgent func() []byte) 
 	return h.file.Write(p)
 }
 
-func (h *ptyHandle) interrupt(p []byte, stop <-chan struct{}) error {
+func (h *ptyHandle) interrupt(p []byte, _ <-chan struct{}) error {
 	_, err := h.file.Write(p)
 	return err
 }

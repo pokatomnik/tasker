@@ -5,10 +5,14 @@ import (
 	"github.com/pokatomnik/tasker/internal/entities/task"
 )
 
-func (c *Config) GetTasks() []task.Task {
-	result := make([]task.Task, 0, len(c.Tasks))
+func (c *Config) GetTasks() ([]task.Task, error) {
+	config, err := c.cfgFn()
+	if err != nil {
+		return []task.Task{}, err
+	}
+	result := make([]task.Task, 0, len(config.Tasks))
 
-	for _, t := range c.Tasks {
+	for _, t := range config.Tasks {
 		result = append(result, task.Task{
 			Name: t.Name,
 			Cmd:  t.Cmd,
@@ -16,13 +20,23 @@ func (c *Config) GetTasks() []task.Task {
 		})
 	}
 
-	return result
+	return result, nil
 }
 
-func (c *Config) GetPanelsPerTab() int {
-	return c.PanelsPerTab
+func (c *Config) GetPanelsPerTab() (res int) {
+	config, err := c.cfgFn()
+	if err != nil {
+		return res
+	}
+
+	return config.PanelsPerTab
 }
 
 func (c *Config) GetLayoutStrategy() layout.LayoutStrategy {
-	return c.Layout
+	config, err := c.cfgFn()
+	if err != nil {
+		return layout.GoldenRatio
+	}
+
+	return config.Layout
 }

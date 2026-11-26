@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"strings"
@@ -25,8 +26,9 @@ const (
 // its output is parsed by a virtual emulator so it can be drawn
 // inside the rectangle allocated to the terminal.
 type Terminal struct {
-	cmd string
-	env map[string]string
+	title string
+	cmd   string
+	env   map[string]string
 
 	mu      sync.Mutex
 	width   int
@@ -46,19 +48,19 @@ type Terminal struct {
 	inputPipeOnce sync.Once
 }
 
-// NewTerminal creates a terminal for the command cmd. env extends the
-// parent process environment: same-named variables are overridden, new ones
-// are added, and the rest are inherited. nil may be passed.
-func NewTerminal(cmd string, env map[string]string) *Terminal {
+// NewTerminal creates a terminal for the command cmd with the given title.
+// The title is shown in the pane header before the (Active)/(Finished) label.
+// env extends the parent process environment: same-named variables are
+// overridden, new ones are added, and the rest are inherited. nil may be passed.
+func NewTerminal(title, cmd string, env map[string]string) *Terminal {
 	var copied map[string]string
 	if len(env) > 0 {
 		copied = make(map[string]string, len(env))
-		for k, v := range env {
-			copied[k] = v
-		}
+		maps.Copy(copied, env)
 	}
 
 	return &Terminal{
+		title:  title,
 		cmd:    cmd,
 		env:    copied,
 		width:  defaultWidth,
@@ -68,17 +70,22 @@ func NewTerminal(cmd string, env map[string]string) *Terminal {
 	}
 }
 
+// terminalTitle returns the title shown in the pane header.
+func (t *Terminal) terminalTitle() string {
+	return t.title
+}
+
 // run starts cmd inside the terminal and returns an error.
-// rd, wr, and er are streams similar to stdin/stdout/stderr,
+// rd and wr are streams similar to stdin/stdout; wr receives all output.
 // cmd is the command to run.
 // The terminal runs only within its allotted rectangle and cannot go beyond its bounds.
 //
 // The command is started via "sh -c", so cmd may be composite.
-// Since the PTY merges stdout and stderr, er is unused: all output
-// arrives in wr. If rd is nil, input can be sent via Write.
+// Since the PTY merges stdout and stderr, all output arrives in wr.
+// If rd is nil, input can be sent via Write.
 // If rd implements io.Closer, Run closes it on completion to
 // unblock reading; to retain ownership, pass io.NopCloser.
-func (t *Terminal) run(ctx context.Context, rd io.Reader, wr io.Writer, er io.Writer) (code int, err error) {
+func (t *Terminal) run(ctx context.Context, rd io.Reader, wr io.Writer) (code int, err error) {
 	t.mu.Lock()
 	if t.running {
 		t.mu.Unlock()

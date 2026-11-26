@@ -338,17 +338,14 @@ func splitSize(size int) (keep, rest int) {
 // maxFit lays out terminals in a grid, stretching an incomplete last row
 // across the full screen width.
 func maxFit(width, height, n int) []rect {
-	cols := int(math.Ceil(math.Sqrt(float64(n))))
-	if cols < 1 {
-		cols = 1
-	}
+	cols := max(int(math.Ceil(math.Sqrt(float64(n)))), 1)
 	rows := (n + cols - 1) / cols
 
 	heights := splitEvenly(height, rows)
 	rects := make([]rect, 0, n)
 
 	y := 0
-	for r := 0; r < rows; r++ {
+	for r := range rows {
 		count := min(cols, n-r*cols)
 		widths := splitEvenly(width, count)
 

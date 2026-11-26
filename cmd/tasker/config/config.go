@@ -2,16 +2,21 @@ package config
 
 import (
 	"os"
+	"sync"
 
 	"github.com/pokatomnik/tasker/internal/entities/apperrors"
 	"github.com/pokatomnik/tasker/internal/entities/layout"
 	"go.yaml.in/yaml/v4"
 )
 
-type Config struct {
+type config struct {
 	Tasks        []Task                `yaml:"tasks"`
 	Layout       layout.LayoutStrategy `yaml:"layout"`
 	PanelsPerTab int                   `yaml:"panelsPerTab"`
+}
+
+type Config struct {
+	cfgFn func() (*config, error)
 }
 
 type Task struct {
@@ -20,8 +25,8 @@ type Task struct {
 	Env  map[string]string `yaml:"env"`
 }
 
-func ParseConfig(source string) (*Config, error) {
-	config := &Config{}
+func parseConfig(source string) (*config, error) {
+	config := &config{}
 
 	err := yaml.Unmarshal([]byte(source), &config)
 	if err != nil {
@@ -35,11 +40,15 @@ func ParseConfig(source string) (*Config, error) {
 	return config, nil
 }
 
-func ReadConfig(path string) (*Config, error) {
-	contents, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
+func ReadConfig(path string) *Config {
+	return &Config{
+		cfgFn: sync.OnceValues(func() (*config, error) {
+			contents, err := os.ReadFile(path)
+			if err != nil {
+				return nil, err
+			}
 
-	return ParseConfig(string(contents))
+			return parseConfig(string(contents))
+		}),
+	}
 }

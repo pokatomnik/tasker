@@ -9,7 +9,7 @@ import (
 
 type (
 	tasks interface {
-		GetTasks() []task.Task
+		GetTasks() ([]task.Task, error)
 	}
 
 	tasksRunner interface {
@@ -23,13 +23,16 @@ func RootController(
 	nested ...*cobra.Command,
 ) *cobra.Command {
 	rootCmd := &cobra.Command{
-		Use:           "tasker",
+		Use:           "tasker [FLAGS]",
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		Short:         "Run all configured CLI services",
 		Args:          cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			tasks := tasks.GetTasks()
+			tasks, err := tasks.GetTasks()
+			if err != nil {
+				return err
+			}
 
 			return tr.Run(cmd.Context(), tasks)
 		},

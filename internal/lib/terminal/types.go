@@ -28,6 +28,13 @@ type session interface {
 	done() <-chan struct{}
 }
 
+// titleProvider is an optional session capability to report the title
+// shown in the pane header. Implemented by Terminal; test sessions may
+// implement it to exercise title rendering.
+type titleProvider interface {
+	terminalTitle() string
+}
+
 // cursorProvider is an optional session capability to report the emulator
 // cursor position and whether it is visible. Implemented by Terminal; test
 // sessions may not implement it, in which case the cursor is simply not
@@ -45,6 +52,7 @@ type cursorDrawer interface {
 
 type pane struct {
 	id       int
+	title    string
 	session  session
 	rect     rect
 	header   rect

@@ -122,6 +122,146 @@ func TestKeyBytes(t *testing.T) {
 			want: "\x1b[2~",
 		},
 		{
+			name: "shift+up",
+			key:  tea.KeyMsg{Type: tea.KeyShiftUp},
+			want: "\x1b[1;2A",
+		},
+		{
+			name: "ctrl+up",
+			key:  tea.KeyMsg{Type: tea.KeyCtrlUp},
+			want: "\x1b[1;5A",
+		},
+		{
+			name: "ctrl+shift+right",
+			key:  tea.KeyMsg{Type: tea.KeyCtrlShiftRight},
+			want: "\x1b[1;6C",
+		},
+		{
+			name: "alt+up",
+			key:  tea.KeyMsg{Type: tea.KeyUp, Alt: true},
+			want: "\x1b[1;3A",
+		},
+		{
+			name: "alt+shift+left",
+			key:  tea.KeyMsg{Type: tea.KeyShiftLeft, Alt: true},
+			want: "\x1b[1;4D",
+		},
+		{
+			name: "ctrl+home",
+			key:  tea.KeyMsg{Type: tea.KeyCtrlHome},
+			want: "\x1b[1;5H",
+		},
+		{
+			name: "shift+end",
+			key:  tea.KeyMsg{Type: tea.KeyShiftEnd},
+			want: "\x1b[1;2F",
+		},
+		{
+			name: "ctrl+pgdown",
+			key:  tea.KeyMsg{Type: tea.KeyCtrlPgDown},
+			want: "\x1b[6;5~",
+		},
+		{
+			name: "alt+delete",
+			key:  tea.KeyMsg{Type: tea.KeyDelete, Alt: true},
+			want: "\x1b[3;3~",
+		},
+		{
+			name: "alt+insert from shift+delete",
+			key:  tea.KeyMsg{Type: tea.KeyInsert, Alt: true},
+			want: "\x1b[2;3~",
+		},
+		{
+			name: "alt+ctrl+shift+up",
+			key:  tea.KeyMsg{Type: tea.KeyCtrlShiftUp, Alt: true},
+			want: "\x1b[1;8A",
+		},
+		{
+			name: "alt+ctrl+pgup",
+			key:  tea.KeyMsg{Type: tea.KeyCtrlPgUp, Alt: true},
+			want: "\x1b[5;7~",
+		},
+		{
+			name: "alt+ctrl+pgdown",
+			key:  tea.KeyMsg{Type: tea.KeyCtrlPgDown, Alt: true},
+			want: "\x1b[6;7~",
+		},
+		{
+			name: "f13",
+			key:  tea.KeyMsg{Type: tea.KeyF13},
+			want: "\x1b[1;2P",
+		},
+		{
+			name: "alt+f13",
+			key:  tea.KeyMsg{Type: tea.KeyF13, Alt: true},
+			want: "\x1b[1;4P",
+		},
+		{
+			name: "f17",
+			key:  tea.KeyMsg{Type: tea.KeyF17},
+			want: "\x1b[15;2~",
+		},
+		{
+			name: "alt+f17",
+			key:  tea.KeyMsg{Type: tea.KeyF17, Alt: true},
+			want: "\x1b[15;4~",
+		},
+		{
+			name: "alt+f20",
+			key:  tea.KeyMsg{Type: tea.KeyF20, Alt: true},
+			want: "\x1b[19;4~",
+		},
+		{
+			name: "alt+ctrl+a",
+			key:  tea.KeyMsg{Type: tea.KeyCtrlA, Alt: true},
+			want: "\x1b\x01",
+		},
+		{
+			name: "alt+enter",
+			key:  tea.KeyMsg{Type: tea.KeyEnter, Alt: true},
+			want: "\x1b\r",
+		},
+		{
+			name: "alt+escape",
+			key:  tea.KeyMsg{Type: tea.KeyEsc, Alt: true},
+			want: "\x1b\x1b",
+		},
+		{
+			name: "alt+tab",
+			key:  tea.KeyMsg{Type: tea.KeyTab, Alt: true},
+			want: "\x1b\t",
+		},
+		{
+			name: "f1",
+			key:  tea.KeyMsg{Type: tea.KeyF1},
+			want: "\x1bOP",
+		},
+		{
+			name: "f5",
+			key:  tea.KeyMsg{Type: tea.KeyF5},
+			want: "\x1b[15~",
+		},
+		{
+			name: "f10",
+			key:  tea.KeyMsg{Type: tea.KeyF10},
+			want: "\x1b[21~",
+		},
+		{
+			name: "alt+f10",
+			key:  tea.KeyMsg{Type: tea.KeyF10, Alt: true},
+			want: "\x1b[21;3~",
+		},
+		{
+			name: "f12",
+			key:  tea.KeyMsg{Type: tea.KeyF12},
+			want: "\x1b[24~",
+		},
+		{
+			name: "alt+space",
+			key:  tea.KeyMsg{Type: tea.KeySpace, Runes: []rune(" "), Alt: true},
+			want: "\x1b ",
+		},
+		{
 			name: "space type",
 			key:  tea.KeyMsg{Type: tea.KeySpace},
 			want: " ",
@@ -142,16 +282,97 @@ func TestKeyBytes(t *testing.T) {
 	}
 }
 
+func TestShiftDeleteDecodesAsAltInsert(t *testing.T) {
+	// Bubble Tea v1 decodes both the Shift+Delete sequence and the ESC-prefixed
+	// Insert alias to the same Alt+Insert event. Lock that behavior in: if a
+	// dependency update makes them distinguishable, this test will notice.
+	for _, seq := range []string{"\x1b[3;2~", "\x1b\x1b[2~"} {
+		got := bubbleTeaKey(t, seq)
+		if got.Type != tea.KeyInsert || !got.Alt || len(got.Runes) != 0 {
+			t.Fatalf("bubbletea decoded %q as %+v, want Alt+Insert", seq, got)
+		}
+		if b := string(keyBytes(got)); b != "\x1b[2;3~" {
+			t.Fatalf("keyBytes for %q = %q, want %q", seq, b, "\x1b[2;3~")
+		}
+	}
+}
+
+// captureModel records every message for tests that exercise the real
+// bubbletea input decoder.
+type captureModel struct {
+	msgs chan tea.Msg
+}
+
+func (m *captureModel) Init() tea.Cmd { return nil }
+
+func (m *captureModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	select {
+	case m.msgs <- msg:
+	default:
+	}
+	return m, nil
+}
+
+func (m *captureModel) View() string { return "" }
+
+// bubbleTeaKey feeds seq to bubbletea's decoder and returns the first KeyMsg.
+func bubbleTeaKey(t *testing.T, seq string) tea.KeyMsg {
+	t.Helper()
+
+	pr, pw := io.Pipe()
+	defer pr.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	msgs := make(chan tea.Msg, 8)
+	p := tea.NewProgram(&captureModel{msgs: msgs},
+		tea.WithInput(pr),
+		tea.WithOutput(io.Discard),
+		tea.WithContext(ctx),
+	)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.Run()
+		done <- err
+	}()
+
+	go func() {
+		_, _ = pw.Write([]byte(seq))
+	}()
+
+	timeout := time.After(2 * time.Second)
+	for {
+		select {
+		case msg := <-msgs:
+			if k, ok := msg.(tea.KeyMsg); ok {
+				cancel()
+				_ = pw.Close()
+				<-done
+				return k
+			}
+		case err := <-done:
+			t.Fatalf("bubbletea finished before decoding %q: %v", seq, err)
+		case <-timeout:
+			cancel()
+			_ = pw.Close()
+			<-done
+			t.Fatalf("bubbletea did not decode %q", seq)
+		}
+	}
+}
+
 func TestTerminalRunOutput(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("pty is not supported on windows")
 	}
 
-	term := NewTerminal("printf hello", nil)
+	term := NewTerminal("", "printf hello", nil)
 	term.resize(40, 10)
 
 	var out bytes.Buffer
-	code, err := term.run(testContext(t), nil, &out, nil)
+	code, err := term.run(testContext(t), nil, &out)
 	if err != nil {
 		t.Fatalf("Run returned error: %v", err)
 	}
@@ -177,11 +398,11 @@ func TestTerminalRunInput(t *testing.T) {
 		t.Skip("pty is not supported on windows")
 	}
 
-	term := NewTerminal("head -n 1", nil)
+	term := NewTerminal("", "head -n 1", nil)
 	term.resize(40, 10)
 
 	var out bytes.Buffer
-	code, err := term.run(testContext(t), strings.NewReader("hello\n"), &out, nil)
+	code, err := term.run(testContext(t), strings.NewReader("hello\n"), &out)
 	if err != nil {
 		t.Fatalf("Run returned error: %v", err)
 	}
@@ -198,7 +419,7 @@ func TestTerminalRunContextCancel(t *testing.T) {
 		t.Skip("pty is not supported on windows")
 	}
 
-	term := NewTerminal("sleep 30", nil)
+	term := NewTerminal("", "sleep 30", nil)
 	term.resize(40, 10)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -206,7 +427,7 @@ func TestTerminalRunContextCancel(t *testing.T) {
 
 	errs := make(chan error, 1)
 	go func() {
-		_, err := term.run(ctx, nil, nil, nil)
+		_, err := term.run(ctx, nil, nil)
 		errs <- err
 	}()
 
@@ -223,7 +444,7 @@ func TestTerminalRunContextCancel(t *testing.T) {
 }
 
 func TestTerminalDrawClipsToArea(t *testing.T) {
-	term := NewTerminal("", nil)
+	term := NewTerminal("", "", nil)
 	term.resize(20, 5)
 
 	const content = "01234567890123456789\r\nABCDEFGHIJKLMNOPQRST\r\n"
@@ -248,7 +469,7 @@ func TestTerminalDrawClipsToArea(t *testing.T) {
 }
 
 func TestTerminalDrawClipsToOffsetArea(t *testing.T) {
-	term := NewTerminal("", nil)
+	term := NewTerminal("", "", nil)
 	term.resize(20, 5)
 
 	const content = "01234567890123456789\r\nABCDEFGHIJKLMNOPQRST\r\n"
@@ -278,7 +499,7 @@ func TestTerminalDrawClipsToOffsetArea(t *testing.T) {
 }
 
 func TestTerminalDrawKeepsWideCells(t *testing.T) {
-	term := NewTerminal("", nil)
+	term := NewTerminal("", "", nil)
 	term.resize(10, 2)
 
 	if _, err := term.screen.Write([]byte("世界")); err != nil {
@@ -294,7 +515,7 @@ func TestTerminalDrawKeepsWideCells(t *testing.T) {
 }
 
 func TestTerminalDrawWithCursorSnapshot(t *testing.T) {
-	term := NewTerminal("", nil)
+	term := NewTerminal("", "", nil)
 	term.resize(20, 5)
 
 	if _, err := term.screen.Write([]byte("hi")); err != nil {
@@ -316,7 +537,7 @@ func TestTerminalDrawWithCursorSnapshot(t *testing.T) {
 }
 
 func TestTerminalDrawWithCursorHidden(t *testing.T) {
-	term := NewTerminal("", nil)
+	term := NewTerminal("", "", nil)
 	term.resize(20, 5)
 
 	if _, err := term.screen.Write([]byte("hi\x1b[?25l")); err != nil {
@@ -352,12 +573,12 @@ func TestTerminalRunClosesInputReader(t *testing.T) {
 		t.Skip("pty is not supported on windows")
 	}
 
-	term := NewTerminal("printf hi", nil)
+	term := NewTerminal("", "printf hi", nil)
 	rd := newBlockingReadCloser()
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := term.run(testContext(t), rd, nil, nil)
+		_, err := term.run(testContext(t), rd, nil)
 		done <- err
 	}()
 
@@ -424,7 +645,7 @@ func TestInputQueueLimit(t *testing.T) {
 }
 
 func TestTerminalResize(t *testing.T) {
-	term := NewTerminal("", nil)
+	term := NewTerminal("", "", nil)
 	term.resize(10, 5)
 
 	term.mu.Lock()
@@ -443,7 +664,7 @@ func TestTerminalResize(t *testing.T) {
 }
 
 func TestTerminalWriteBeforeRun(t *testing.T) {
-	term := NewTerminal("", nil)
+	term := NewTerminal("", "", nil)
 	if _, err := term.write([]byte("x")); err == nil {
 		t.Fatal("Write before Run returned nil error")
 	}
@@ -512,13 +733,13 @@ func TestTerminalUsesEnv(t *testing.T) {
 
 	t.Setenv("TASKER_PARENT", "parent-value")
 
-	term := NewTerminal(`printf '%s|%s' "$TASKER_PARENT" "$TASKER_CHILD"`, map[string]string{
+	term := NewTerminal("", `printf '%s|%s' "$TASKER_PARENT" "$TASKER_CHILD"`, map[string]string{
 		"TASKER_CHILD": "child-value",
 	})
 	term.resize(80, 10)
 
 	var out bytes.Buffer
-	if _, err := term.run(testContext(t), nil, &out, nil); err != nil {
+	if _, err := term.run(testContext(t), nil, &out); err != nil {
 		t.Fatalf("run: %v", err)
 	}
 
@@ -534,13 +755,13 @@ func TestTerminalEnvOverridesParent(t *testing.T) {
 
 	t.Setenv("TASKER_OVERRIDE", "parent")
 
-	term := NewTerminal(`printf '%s' "$TASKER_OVERRIDE"`, map[string]string{
+	term := NewTerminal("", `printf '%s' "$TASKER_OVERRIDE"`, map[string]string{
 		"TASKER_OVERRIDE": "child",
 	})
 	term.resize(80, 10)
 
 	var out bytes.Buffer
-	if _, err := term.run(testContext(t), nil, &out, nil); err != nil {
+	if _, err := term.run(testContext(t), nil, &out); err != nil {
 		t.Fatalf("run: %v", err)
 	}
 

@@ -2,8 +2,11 @@ package terminal
 
 import (
 	"image/color"
+	"strings"
+	"unicode"
 
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func (t *Terminals) view() string {
@@ -51,9 +54,15 @@ func (t *Terminals) view() string {
 // separatorColor is the purple color of the separators.
 var separatorColor = color.RGBA{R: 0x9D, G: 0x4E, B: 0xFF, A: 0xFF}
 
+// maxTitleLength is the maximum number of characters of a pane title shown
+// in the header. Longer titles are shortened to maxTitleLength-3 characters
+// followed by "...".
+const maxTitleLength = 10
+
 // drawPaneStatus labels panes: exited ones as (Finished), the active one as
-// (Active). If the header is too narrow for the full label, a short
-// marker * is drawn.
+// (Active). The pane title, if any, is shown before the label and also on a
+// running inactive pane that has no label. If the header is too narrow, the
+// title is dropped and then a short marker * is drawn instead of the label.
 func (t *Terminals) drawPaneStatus(tab *tab, scr *uv.ScreenBuffer) {
 	for i, p := range tab.panes {
 		if p.header.W <= 0 || p.header.H <= 0 {
@@ -66,7 +75,10 @@ func (t *Terminals) drawPaneStatus(tab *tab, scr *uv.ScreenBuffer) {
 			label = "(Finished)"
 		case i == tab.focus:
 			label = "(Active)"
-		default:
+		}
+
+		text := paneHeaderText(p.title, label)
+		if text == "" {
 			continue
 		}
 
@@ -78,24 +90,99 @@ func (t *Terminals) drawPaneStatus(tab *tab, scr *uv.ScreenBuffer) {
 		}
 		w := p.header.X + p.header.W - x0
 
-		if w < len(label) {
-			label = "*"
+		// Narrow header: drop the title first, then fall back to a short marker.
+		// A pane without a label (a running inactive one) is left empty.
+		textWidth := ansi.StringWidth(text)
+		if textWidth > w {
+			text = label
+			textWidth = ansi.StringWidth(text)
 		}
-		if w < len(label) {
+		if textWidth > w {
+			text = "*"
+			textWidth = 1
+		}
+		if text == "" || textWidth > w {
 			continue
 		}
 
-		start := x0 + (w-len(label))/2
-
-		for j, r := range label {
-			x := start + j
-			if x >= p.header.X+p.header.W {
-				break
-			}
-			cell := uv.Cell{Content: string(r), Width: 1}
-			scr.SetCell(x, p.header.Y, &cell)
-		}
+		// Center by display columns, not runes: wide glyphs occupy two columns
+		// and combining marks occupy none.
+		start := x0 + (w-textWidth)/2
+		drawHeaderText(scr, start, p.header.Y, p.header.X+p.header.W, text)
 	}
+}
+
+// drawHeaderText writes text starting at column x, clipped to end. Iteration is
+// done by grapheme clusters so that measuring with ansi.StringWidth and drawing
+// advance by the same number of columns, including wide and combining glyphs.
+func drawHeaderText(scr *uv.ScreenBuffer, x, y, end int, text string) {
+	prevX := -1
+	for len(text) > 0 {
+		cluster, cw := ansi.FirstGraphemeCluster(text, ansi.GraphemeWidth)
+		text = text[len(cluster):]
+
+		if cw == 0 {
+			// Attach a zero-width cluster (e.g. a combining mark) to the previous cell.
+			if prevX >= 0 {
+				if c := scr.CellAt(prevX, y); c != nil {
+					c = c.Clone()
+					c.Content += cluster
+					scr.SetCell(prevX, y, c)
+				}
+			}
+			continue
+		}
+
+		if x+cw > end {
+			return
+		}
+		cell := uv.Cell{Content: cluster, Width: cw}
+		scr.SetCell(x, y, &cell)
+		prevX = x
+		x += cw
+	}
+}
+
+// paneHeaderText builds the header text from the title and the status label.
+// An empty title leaves just the label; an empty label leaves just the title.
+func paneHeaderText(title, label string) string {
+	title = truncateTitle(sanitizeTitle(title))
+	switch {
+	case title == "":
+		return label
+	case label == "":
+		return title
+	default:
+		return title + " " + label
+	}
+}
+
+// sanitizeTitle makes the title safe for a single header line: control
+// characters (including newlines and tabs) are replaced with spaces.
+func sanitizeTitle(title string) string {
+	if !strings.ContainsFunc(title, unicode.IsControl) {
+		return title
+	}
+
+	var b strings.Builder
+	b.Grow(len(title))
+	for _, r := range title {
+		if unicode.IsControl(r) {
+			r = ' '
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// truncateTitle shortens the title to maxTitleLength characters: it keeps the
+// first maxTitleLength-3 characters and appends "...".
+func truncateTitle(title string) string {
+	runes := []rune(title)
+	if len(runes) <= maxTitleLength-3 {
+		return title
+	}
+	return string(runes[:maxTitleLength-3]) + "..."
 }
 
 // activeCursor returns the active pane and the position of a cursor that can

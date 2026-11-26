@@ -17,12 +17,12 @@ func main() {
 
 	configPath := path.Join(homePath, ".config", "tasker", "config.yaml")
 
-	config, err := config.ReadConfig(configPath)
-	if err != nil {
-		log.Fatalf("Cannot read config file (%s): %s", configPath, err.Error())
-	}
+	config := config.ReadConfig(configPath)
 
 	cmd, err := scaffold(config)
+	if err != nil {
+		log.Fatalf("Failed to start app: %s", err.Error())
+	}
 
 	ctx := context.Background()
 

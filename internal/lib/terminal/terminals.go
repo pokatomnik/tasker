@@ -64,13 +64,10 @@ func NewWithConfig(cfg Config) *Terminals {
 func (t *Terminals) Add(ctx context.Context, terminal *Terminal) *Terminals {
 	p := t.addSession(terminal)
 
-	t.wg.Add(1)
-	go func() {
-		defer t.wg.Done()
-
-		code, err := terminal.run(ctx, nil, outputWriter{t: t}, nil)
+	t.wg.Go(func() {
+		code, err := terminal.run(ctx, nil, outputWriter{t: t})
 		t.emit(exitMsg{id: p.id, code: code, err: err})
-	}()
+	})
 
 	// If Run is already started, the signal will make the model redraw.
 	t.signalRedraw()
@@ -95,6 +92,9 @@ func (t *Terminals) addSession(s session) *pane {
 
 	t.nextID++
 	p := &pane{id: t.nextID, session: s}
+	if tp, ok := s.(titleProvider); ok {
+		p.title = tp.terminalTitle()
+	}
 
 	tab := t.lastTabLocked()
 	if tab == nil || t.tabFullLocked(tab) {

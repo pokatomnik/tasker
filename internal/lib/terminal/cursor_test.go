@@ -25,7 +25,7 @@ func newCursorTerminals(t *testing.T, n int) (*Terminals, []*cursorFake) {
 	m.update(tea.WindowSizeMsg{Width: 80, Height: 24})
 
 	sessions := make([]*cursorFake, 0, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		s := &cursorFake{
 			fakeSession: newFake(string(rune('A' + i))),
 			visible:     true,
