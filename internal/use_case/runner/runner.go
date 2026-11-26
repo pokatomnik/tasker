@@ -16,8 +16,8 @@ const (
 
 type (
 	config interface {
-		GetPanelsPerTab() int
-		GetLayoutStrategy() layout.LayoutStrategy
+		GetPanelsPerTab() (int, error)
+		GetLayoutStrategy() (layout.LayoutStrategy, error)
 	}
 
 	Runner struct {
@@ -31,25 +31,43 @@ func New(config config) *Runner {
 	}
 }
 
-func (c *Runner) getStrategy() terminal.Strategy {
-	switch c.config.GetLayoutStrategy() {
+func (c *Runner) getStrategy() (s terminal.Strategy, err error) {
+	strategy, err := c.config.GetLayoutStrategy()
+	if err != nil {
+		return s, err
+	}
+	switch strategy {
 	case layout.GoldenRatio:
-		return terminal.GoldenRatio
+		return terminal.GoldenRatio, nil
 	case layout.MaxFit:
-		return terminal.MaxFit
+		return terminal.MaxFit, nil
 	default:
-		return defaultLayoutStrategy
+		return defaultLayoutStrategy, nil
 	}
 }
 
-func (c *Runner) getPanelsPerTab() int {
-	return min(maxPanelsPerTab, max(minPanelsPerTab, c.config.GetPanelsPerTab()))
+func (c *Runner) getPanelsPerTab() (int, error) {
+	v, err := c.config.GetPanelsPerTab()
+	if err != nil {
+		return 0, err
+	}
+	return min(maxPanelsPerTab, max(minPanelsPerTab, v)), nil
 }
 
 func (c *Runner) Run(ctx context.Context, tasks []task.Task) error {
+	s, err := c.getStrategy()
+	if err != nil {
+		return err
+	}
+
+	p, err := c.getPanelsPerTab()
+	if err != nil {
+		return err
+	}
+
 	m := terminal.NewWithConfig(terminal.Config{
-		Strategy:        c.getStrategy(),
-		MaxPanelsPerTab: c.getPanelsPerTab(),
+		Strategy:        s,
+		MaxPanelsPerTab: p,
 	})
 
 	for _, task := range tasks {
@@ -61,7 +79,7 @@ func (c *Runner) Run(ctx context.Context, tasks []task.Task) error {
 		))
 	}
 
-	err := m.Run(ctx)
+	err = m.Run(ctx)
 	m.Wait()
 
 	if err != nil {

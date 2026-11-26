@@ -225,7 +225,7 @@ and the tab bar gains an extra shortcut to the left of
 `Ctrl+C - Exit`:
 
 ```
-r - restart   Ctrl+C - Exit
+r -> Restart   Ctrl+C - Exit
 ```
 
 Press `r` (or `R`) to run exactly the same command with the same arguments

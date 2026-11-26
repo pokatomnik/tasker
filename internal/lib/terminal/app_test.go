@@ -820,7 +820,7 @@ func TestRestartShortcutShownOnlyForFinishedActivePane(t *testing.T) {
 		Y:      5,
 	})
 
-	want := "r - restart   Ctrl+C - Exit"
+	want := "r -> Restart   Ctrl+C - Exit"
 	if got := m.shortcutHelp(); got != want {
 		t.Fatalf("finished active pane shortcut help = %q, want %q", got, want)
 	}
@@ -1758,7 +1758,7 @@ func TestRestartRunsSameCommand(t *testing.T) {
 	if got, want := p.runID, 1; got != want {
 		t.Fatalf("first run generation = %d, want %d", got, want)
 	}
-	if got, want := m.shortcutHelp(), "r - restart   Ctrl+C - Exit"; got != want {
+	if got, want := m.shortcutHelp(), "r -> Restart   Ctrl+C - Exit"; got != want {
 		t.Fatalf("shortcut help = %q, want %q", got, want)
 	}
 

@@ -1,6 +1,8 @@
 package config
 
-import "github.com/pokatomnik/tasker/internal/entities/layout"
+import (
+	"github.com/pokatomnik/tasker/internal/entities/layout"
+)
 
 type (
 	config struct {
@@ -10,7 +12,7 @@ type (
 	}
 
 	Config struct {
-		cfgFn func() (*config, error)
+		config *config
 	}
 
 	Cmd struct {

@@ -3,10 +3,12 @@ package terminal
 import "strings"
 
 // shortcut describes a single key combination supported by the application
-// and its action.
+// and its action. sep overrides the default " - " separator between the keys
+// and the action.
 type shortcut struct {
 	keys   string
 	action string
+	sep    string
 }
 
 // shortcuts returns the list of supported combinations. This is the single
@@ -16,7 +18,7 @@ type shortcut struct {
 func (t *Terminals) shortcuts() []shortcut {
 	items := make([]shortcut, 0, 2)
 	if t.activePaneFinished() {
-		items = append(items, shortcut{keys: "r", action: "restart"})
+		items = append(items, shortcut{keys: "r", action: "Restart", sep: " -> "})
 	}
 
 	return append(items, shortcut{keys: "Ctrl+C", action: "Exit"})
@@ -38,7 +40,11 @@ func (t *Terminals) shortcutHelp() string {
 	items := t.shortcuts()
 	parts := make([]string, 0, len(items))
 	for _, s := range items {
-		parts = append(parts, s.keys+" - "+s.action)
+		sep := s.sep
+		if sep == "" {
+			sep = " - "
+		}
+		parts = append(parts, s.keys+sep+s.action)
 	}
 	return strings.Join(parts, "   ")
 }

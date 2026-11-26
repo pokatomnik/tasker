@@ -1,18 +1,38 @@
 package config
 
 import (
+	"os"
+
+	"github.com/pokatomnik/tasker/internal/entities/apperrors"
 	"github.com/pokatomnik/tasker/internal/entities/layout"
 	"github.com/pokatomnik/tasker/internal/entities/task"
 )
 
-func (c *Config) GetTasks() ([]task.Task, error) {
-	config, err := c.cfgFn()
-	if err != nil {
-		return []task.Task{}, err
+func (c *Config) Init(path string) error {
+	if c.config != nil {
+		return nil
 	}
-	result := make([]task.Task, 0, len(config.Tasks))
 
-	for _, t := range config.Tasks {
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+
+	config, err := parseConfig(string(contents))
+
+	c.config = config
+
+	return nil
+}
+
+func (c *Config) GetTasks() ([]task.Task, error) {
+	if c.config == nil {
+		return []task.Task{}, apperrors.ErrConfigNotInitialized
+	}
+
+	result := make([]task.Task, 0, len(c.config.Tasks))
+
+	for _, t := range c.config.Tasks {
 		cmd := task.Cmd{
 			Command: t.Cmd.Command,
 			Args:    t.Cmd.Args,
@@ -27,20 +47,18 @@ func (c *Config) GetTasks() ([]task.Task, error) {
 	return result, nil
 }
 
-func (c *Config) GetPanelsPerTab() (res int) {
-	config, err := c.cfgFn()
-	if err != nil {
-		return res
+func (c *Config) GetPanelsPerTab() (res int, err error) {
+	if c.config == nil {
+		return 0, apperrors.ErrConfigNotInitialized
 	}
 
-	return config.PanelsPerTab
+	return c.config.PanelsPerTab, nil
 }
 
-func (c *Config) GetLayoutStrategy() layout.LayoutStrategy {
-	config, err := c.cfgFn()
-	if err != nil {
-		return layout.GoldenRatio
+func (c *Config) GetLayoutStrategy() (strategy layout.LayoutStrategy, err error) {
+	if c.config == nil {
+		return strategy, apperrors.ErrConfigNotInitialized
 	}
 
-	return config.Layout
+	return c.config.Layout, nil
 }

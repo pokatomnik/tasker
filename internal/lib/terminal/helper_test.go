@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"sync"
 	"testing"
 	"time"
@@ -35,6 +36,9 @@ func runHelper() {
 	case "sleep":
 		fmt.Fprintln(os.Stdout, "ready")
 		time.Sleep(time.Minute)
+	case "sleep-silent":
+		// No output: the parent reader stays blocked in ReadFile.
+		time.Sleep(time.Minute)
 	case "stdin":
 		// Bubble Tea's init queries the terminal over stdin and consumes any
 		// input already buffered there. Announce readiness first so the test
@@ -46,6 +50,24 @@ func runHelper() {
 		fmt.Fprintf(os.Stdout, "%s|%s", os.Getenv("TASKER_PARENT"), os.Getenv("TASKER_CHILD"))
 	case "env-override":
 		fmt.Fprint(os.Stdout, os.Getenv("TASKER_OVERRIDE"))
+	case "spawn-on-input":
+		// Print readiness, wait for the test to confirm that the direct child
+		// has been assigned to a job, then spawn a descendant that inherits
+		// stdio and exit. The descendant must outlive the direct child.
+		fmt.Fprintln(os.Stdout, "ready")
+		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+
+		child := exec.Command(os.Args[0])
+		// Duplicate keys are resolved in favour of the last value.
+		child.Env = append(os.Environ(), helperPayload+"=sleep-silent")
+		child.Stdin = os.Stdin
+		child.Stdout = os.Stdout
+		child.Stderr = os.Stderr
+		if err := child.Start(); err != nil {
+			fmt.Fprintf(os.Stdout, "spawn-error: %v", err)
+			os.Exit(1)
+		}
+		fmt.Fprintf(os.Stdout, "child:%d\n", child.Process.Pid)
 	case "args":
 		fmt.Fprintf(os.Stdout, "ARGS:%q:END", os.Args[1:])
 	default:

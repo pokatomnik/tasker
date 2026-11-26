@@ -3,21 +3,12 @@ package main
 import (
 	"context"
 	"log"
-	"os"
-	"path"
 
 	"github.com/pokatomnik/tasker/cmd/tasker/config"
 )
 
 func main() {
-	homePath, err := os.UserHomeDir()
-	if err != nil {
-		log.Fatalf("No home directory: %s", err.Error())
-	}
-
-	configPath := path.Join(homePath, ".config", "tasker", "config.yaml")
-
-	config := config.ReadConfig(configPath)
+	config := config.New()
 
 	cmd, err := scaffold(config)
 	if err != nil {

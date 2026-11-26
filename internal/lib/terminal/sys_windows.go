@@ -3,16 +3,59 @@
 package terminal
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"syscall"
+	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-const ctrlCByte = 0x03
+const (
+	ctrlCByte = 0x03
+
+	// closeTimeout bounds Close: a read that starts after CancelIoEx is not
+	// cancelled and may never finish, and os.File.Close waits for it.
+	// The job cleanup makes that unlikely; the timeout makes it harmless.
+	closeTimeout = 2 * time.Second
+
+	// jobWaitTimeout bounds how long Close waits for the job processes to
+	// disappear after they are terminated.
+	jobWaitTimeout = 500 * time.Millisecond
+
+	// jobPollInterval is the delay between job accounting queries.
+	jobPollInterval = 5 * time.Millisecond
+)
+
+var (
+	kernel32                      = windows.NewLazySystemDLL("kernel32.dll")
+	procSetInformationJobObject   = kernel32.NewProc("SetInformationJobObject")
+	procQueryInformationJobObject = kernel32.NewProc("QueryInformationJobObject")
+)
+
+// errJobAssign marks a failure to associate the command with its job. Such a
+// failure is expected when the environment forbids nested jobs; the terminal
+// then falls back to working without tree termination.
+var errJobAssign = errors.New("assign process to job")
+
+// jobObjectBasicAccountingInformation mirrors the Win32 struct of the same
+// name, which x/sys/windows does not define.
+type jobObjectBasicAccountingInformation struct {
+	TotalUserTime             int64
+	TotalKernelTime           int64
+	ThisPeriodTotalUserTime   int64
+	ThisPeriodTotalKernelTime int64
+	TotalPageFaultCount       uint32
+	TotalProcesses            uint32
+	ActiveProcesses           uint32
+	TotalTerminatedProcesses  uint32
+}
 
 // readChunk is a piece of the child's output or a read error.
 type readChunk struct {
@@ -28,11 +71,17 @@ type ptyHandle struct {
 	out *os.File
 	in  *os.File
 	pid int
+	// job owns the command and its descendants. It is 0 when assignment
+	// failed (e.g. the parent is in a job that disallows nesting); the
+	// terminal then works without tree cleanup. jobErr is the reason,
+	// kept for diagnostics and tests.
+	job    windows.Handle
+	jobErr error
 
 	chunks chan readChunk
 	done   chan struct{}
 
-	closeOnce sync.Once
+	closing atomic.Bool
 
 	// pending is the remainder of a chunk that did not fit into a Read
 	// buffer. It is only touched by the single reader goroutine (pump).
@@ -76,16 +125,134 @@ func startCommand(cmd *exec.Cmd, _, _ int) (*ptyHandle, error) {
 	_ = inR.Close()
 	_ = outW.Close()
 
+	// The job is assigned right after Start, so a descendant spawned by the
+	// command before the assignment is not tracked and can still hold the
+	// pipes. Close's watchdog covers that case.
+	job, jobErr := newJob(cmd.Process.Pid)
 	h := &ptyHandle{
 		out:    outR,
 		in:     inW,
 		pid:    cmd.Process.Pid,
+		job:    job,
+		jobErr: jobErr,
 		chunks: make(chan readChunk),
 		done:   make(chan struct{}),
 	}
 	go h.readLoop()
 
 	return h, nil
+}
+
+// newJob creates a job object that owns pid and its future descendants.
+// Closing the last job handle terminates the whole tree: this matches
+// killProcessGroup on Unix when a session ends normally, and unlike Unix it
+// also cleans up when tasker itself exits without closing the terminal.
+// It returns 0 and a reason when the job cannot be created or assigned;
+// cleanup is best effort and the terminal then works without tree
+// termination.
+func newJob(pid int) (windows.Handle, error) {
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		return 0, fmt.Errorf("create job object: %w", err)
+	}
+
+	if err := setKillOnJobClose(job); err != nil {
+		_ = windows.CloseHandle(job)
+		return 0, fmt.Errorf("set job limits: %w", err)
+	}
+
+	proc, err := windows.OpenProcess(
+		windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(pid),
+	)
+	if err != nil {
+		_ = windows.CloseHandle(job)
+		return 0, fmt.Errorf("open process %d: %w", pid, err)
+	}
+	defer windows.CloseHandle(proc)
+
+	// The command may already belong to a job inherited from tasker.
+	// Windows 8+ allows nested jobs; on older systems this fails and the
+	// terminal falls back to the job-less path.
+	if err := windows.AssignProcessToJobObject(job, proc); err != nil {
+		_ = windows.CloseHandle(job)
+		return 0, fmt.Errorf("%w: %w", errJobAssign, err)
+	}
+
+	return job, nil
+}
+
+// setKillOnJobClose makes closing the last job handle terminate every process
+// still associated with it.
+func setKillOnJobClose(job windows.Handle) error {
+	info := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
+	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+
+	// LazyProc.Call is //go:uintptrescapes, so the pointer stays valid for the
+	// whole call; the generated x/sys wrapper accepts a bare uintptr and does
+	// not give that guarantee.
+	ret, _, err := procSetInformationJobObject.Call(
+		uintptr(job),
+		uintptr(windows.JobObjectExtendedLimitInformation),
+		uintptr(unsafe.Pointer(&info)),
+		unsafe.Sizeof(info),
+	)
+	if ret == 0 {
+		return err
+	}
+	return nil
+}
+
+// killJob terminates the processes left in the job and waits until they are
+// gone. Once no process holds the pipe ends, a read that starts after
+// CancelIoEx fails with ERROR_BROKEN_PIPE instead of blocking, so Close can
+// finish.
+func (h *ptyHandle) killJob() {
+	job := h.job
+	if job == 0 {
+		return
+	}
+	h.job = 0
+
+	_ = windows.TerminateJobObject(job, 1)
+	waitJobEmpty(job)
+	_ = windows.CloseHandle(job)
+}
+
+// waitJobEmpty waits until the job has no active processes left, so their
+// handles to the pipes are closed. A job handle is signaled only when an
+// end-of-job time limit is exceeded, so WaitForSingleObject cannot be used
+// here; poll the accounting instead.
+func waitJobEmpty(job windows.Handle) {
+	deadline := time.Now().Add(jobWaitTimeout)
+	for {
+		active, err := jobActiveProcesses(job)
+		if err != nil || active == 0 {
+			return
+		}
+		if !time.Now().Before(deadline) {
+			return
+		}
+		time.Sleep(jobPollInterval)
+	}
+}
+
+// jobActiveProcesses returns the number of processes currently associated with
+// the job.
+func jobActiveProcesses(job windows.Handle) (uint32, error) {
+	info := jobObjectBasicAccountingInformation{}
+
+	// See setKillOnJobClose for why Call is used instead of the x/sys wrapper.
+	ret, _, err := procQueryInformationJobObject.Call(
+		uintptr(job),
+		uintptr(windows.JobObjectBasicAccountingInformation),
+		uintptr(unsafe.Pointer(&info)),
+		unsafe.Sizeof(info),
+		0,
+	)
+	if ret == 0 {
+		return 0, err
+	}
+	return info.ActiveProcesses, nil
 }
 
 // readLoop publishes pipe output as chunks so Read can honour stop.
@@ -192,17 +359,51 @@ func (h *ptyHandle) setSize(_, _ int) error {
 }
 
 func (h *ptyHandle) Close() error {
-	h.closeOnce.Do(func() {
+	if !h.closing.CompareAndSwap(false, true) {
+		return nil
+	}
+
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+
 		close(h.done)
+
+		// Kill the command tree before closing the pipes. When no process is
+		// left to hold the pipe ends open, a read that starts after CancelIoEx
+		// fails immediately instead of blocking forever.
+		h.killJob()
+
 		// Closing out cancels an in-flight ReadFile (Go calls CancelIoEx for
 		// pipes). A read that starts in the tiny window after cancellation but
-		// before the handle is closed is not covered; this can only stall if a
-		// detached descendant keeps stdout open without writing.
-		_ = h.out.Close()
-		_ = h.in.Close()
-	})
+		// before the handle is closed is not covered by it: killJob makes such
+		// a read fail fast, and the timeout below covers the case when a
+		// process outside the job keeps the pipe open. Close both ends
+		// independently so one stuck Close does not leave the other open.
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_ = h.out.Close()
+		}()
+		go func() {
+			defer wg.Done()
+			_ = h.in.Close()
+		}()
+		wg.Wait()
+	}()
+
+	select {
+	case <-closed:
+	case <-time.After(closeTimeout):
+		// os.File.Close is waiting for a read CancelIoEx missed. Leaking this
+		// goroutine (and the kernel handles it holds) until the process exits
+		// is better than hanging the terminal and the whole program.
+	}
+
 	return nil
 }
 
 // killProcessGroup is a no-op on Windows: there are no Unix process groups.
+// The job object created by startCommand terminates the command tree instead.
 func killProcessGroup(*os.Process) {}
