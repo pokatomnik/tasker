@@ -64,11 +64,15 @@ tasker
 
 ## Configuration
 
-tasker looks for a YAML config at:
+By default tasker looks for a YAML config at:
 
 ```
 ~/.config/tasker/config.yaml
 ```
+
+On Windows the same path resolves to
+`%USERPROFILE%\.config\tasker\config.yaml`. Pass `-p` / `--profile` to load
+a different file.
 
 ### Example config
 
@@ -109,11 +113,11 @@ tasks:
 | `layout`              | string           | `golden_ratio` | Tiling strategy. `golden_ratio` uses the golden ratio for pleasant proportions. `max_fit` maximises the number of visible panels. |
 | `panelsPerTab`        | int              | `1`            | Maximum panels shown per tab (clamped to 1–5).                                                                                    |
 | `tasks`               | array            | —              | **Required.** List of tasks to run. Each task needs:                                                                              |
-| `tasks[].name`        | string           | —              | Display name shown in the panel tab bar.                                                                                          |
+| `tasks[].name`        | string           | —              | Display name shown in the panel header.                                                                                           |
 | `tasks[].cmd`         | object           | —              | **Required.** Command definition (`command` + `args`).                                                                            |
 | `tasks[].cmd.command` | string           | —              | Executable name or path. Not a command line; pass arguments via `args`.                                                           |
 | `tasks[].cmd.args`    | array of strings | `[]`           | Arguments passed to the executable verbatim, one argv entry per item.                                                             |
-| `tasks[].env`         | object           | `{}`           | Environment variables injected into the command.                                                                                  |
+| `tasks[].env`         | object           | `{}`           | Extra environment variables, merged into the inherited environment (same-named variables are overridden).                         |
 
 ### Commands and shell
 
@@ -157,28 +161,44 @@ There are no subcommands yet — the runner is the primary (and only) command.
 
 ### Flags
 
-| Flag     | Description         |
-| -------- | ------------------- |
-| `--help` | Show help and exit. |
+| Flag              | Description                                                          |
+| ----------------- | -------------------------------------------------------------------- |
+| `-p`, `--profile` | Path to the config file. Defaults to `~/.config/tasker/config.yaml`. |
+| `--help`          | Show help and exit.                                                  |
 
-> **Note:** The config path is hardcoded to `~/.config/tasker/config.yaml`
-> (`%USERPROFILE%\.config\tasker\config.yaml` on Windows). If the file is
-> missing or contains no tasks, tasker exits with an error.
+If the config file is missing or contains no tasks, tasker exits with an
+error.
+
+## Controls
+
+| Input                        | Action                                                                                                                 |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Mouse click on the tab bar   | Switch tab.                                                                                                            |
+| Mouse wheel over the tab bar | Scroll the tab list.                                                                                                   |
+| Mouse click on a pane        | Focus that pane (finished panes too); when the window is too small to show every pane, a click cycles the visible one. |
+| Keyboard                     | Sent to the focused running task.                                                                                      |
+| `r` / `R`                    | Restart the focused finished panel.                                                                                    |
+| `Ctrl+C`                     | Forwarded to the focused running task; once no tasks are running, exits tasker.                                        |
 
 ## Build targets
 
-| Target           | Description                                            |
-| ---------------- | ------------------------------------------------------ |
-| `make build`     | Compile the binary to `bin/tasker` (default).          |
-| `make run`       | Run directly from source without building.             |
-| `make install`   | Install to `~/go/bin/tasker` (override with `PREFIX`). |
-| `make uninstall` | Remove the installed binary.                           |
-| `make test`      | Run the test suite.                                    |
-| `make test-race` | Run tests with the race detector.                      |
-| `make lint`      | Run golangci-lint.                                     |
-| `make check`     | fmt + vet + lint + test.                               |
-| `make clean`     | Remove `bin/` and Go build cache.                      |
-| `make help`      | Show all targets.                                      |
+| Target              | Description                                            |
+| ------------------- | ------------------------------------------------------ |
+| `make` / `make all` | Same as `make build` (default).                        |
+| `make build`        | Compile the binary to `bin/tasker`.                    |
+| `make run`          | Run directly from source without building.             |
+| `make install`      | Install to `~/go/bin/tasker` (override with `PREFIX`). |
+| `make uninstall`    | Remove the installed binary.                           |
+| `make test`         | Run the test suite.                                    |
+| `make test-race`    | Run tests with the race detector (needs cgo).          |
+| `make fmt`          | Format Go sources.                                     |
+| `make vet`          | Run `go vet`.                                          |
+| `make lint`         | Run golangci-lint.                                     |
+| `make tidy`         | Tidy `go.mod` / `go.sum`.                              |
+| `make check`        | fmt + vet + lint + test.                               |
+| `make clean`        | Remove `bin/` and Go build cache.                      |
+| `make version`      | Print the version derived from git.                    |
+| `make help`         | Show all targets.                                      |
 
 ### Overriding defaults
 
@@ -197,26 +217,31 @@ make LDFLAGS="-X main.version=1.2.3"
 
 ```
 cmd/tasker/
-  main.go          — entrypoint, resolves config path, calls scaffold
+  main.go          — entrypoint: builds config and the root command, executes it
   scaffold.go      — wires config → runner → root cobra command
   config/
-    config.go      — YAML parsing, lazy-loaded via sync.OnceValues
-    methods.go     — config getters (GetTasks, GetPanelsPerTab, …)
+    config.go      — YAML parsing and constructor (New, parseConfig)
+    methods.go     — Init(path) and config getters (GetTasks, GetPanelsPerTab, …)
+    types.go       — schema types: config, task, cmd, env
 
 internal/
-  controllers/root/controller.go  — cobra root command definition
+  controllers/root/controller.go  — cobra root command: resolves the config path
+                                    (-p/--profile), loads tasks, runs them
   entities/
     task/task.go                  — Task (Name, Cmd{Command, Args}, Env)
     layout/layout_strategy.go     — LayoutStrategy type (golden_ratio / max_fit)
     runconfig/runconfig.go        — RunConfig (PanelsPerTab, LayoutStrategy)
     apperrors/                    — sentinel errors (e.g. ErrNoTasks)
-  use_case/runner/runner.go       — orchestrates terminal.Terminals, adds tasks
+  lib/paths/config_path.go        — default config path resolution
   lib/terminal/                   — Bubble Tea TUI: layout, rendering, input, restart, tabs
+                                    (sys_unix.go / sys_windows.go: platform backends)
+  use_case/runner/runner.go       — orchestrates terminal.Terminals, adds tasks
 ```
 
 The TUI layer (`internal/lib/terminal`) is built on
 [charmbracelet/bubbletea](https://github.com/charmbracelet/bubbletea) and
-handles all the terminal rendering, tab-bar navigation, and panel tiling.
+handles all the terminal rendering, tab-bar navigation, panel tiling and input
+routing.
 
 ## Restarting a finished task
 
@@ -229,18 +254,19 @@ r -> Restart   Ctrl+C - Exit
 ```
 
 Press `r` (or `R`) to run exactly the same command with the same arguments
-and environment again in that panel. The panel keeps its position and title.
-While the panel is running, `r` is sent to the task as ordinary input.
+and environment again in that panel. The panel keeps its position and title,
+and it starts with a clean screen. While the panel is running, `r` is sent to
+the task as ordinary input.
 
 A finished panel can be focused with a mouse click; the restart hint appears
 only when the focused panel is finished.
 
 ## Platform support
 
-| Platform            | Backend | Notes                                                                                                                                                                                                                                                                   |
-| ------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Linux, macOS, \*BSD | PTY     | Full support: the task runs on a real pseudo-terminal, resize is propagated, and Ctrl+C is delivered as SIGINT.                                                                                                                                                         |
-| Windows             | Pipes   | Degraded mode. There is no ConPTY: programs see redirected stdio, so TTY-only/full-screen tools may not render, resize is applied to the layout but not to the child, and Ctrl+C is delivered as a console break event (or as an ETX byte when no console is attached). |
+| Platform            | Backend | Notes                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Linux, macOS, \*BSD | PTY     | Full support: the task runs on a real pseudo-terminal, resize is propagated, Ctrl+C is delivered as SIGINT, and processes left in the task's process group are killed on completion.                                                                                                                                                                                                                             |
+| Windows             | Pipes   | Degraded mode: there is no ConPTY, so programs see redirected stdio — TTY-only/full-screen tools may not render, resize is applied to the layout but not to the child, and Ctrl+C is delivered as a console break event (or as an ETX byte when no console is attached). The task runs in a Job Object, so its process tree is terminated on completion (best effort if the environment forbids the assignment). |
 
 Layout, output rendering, keyboard input, restart and exit handling work on
 every supported platform. tasker never uses a platform shell by itself; see
@@ -249,7 +275,7 @@ every supported platform. tasker never uses a platform shell by itself; see
 ## Requirements
 
 - Go 1.27.3+
-- Linux, macOS, or Windows (see [Platform support](#platform-support)).
+- Linux, macOS, \*BSD, or Windows (see [Platform support](#platform-support)).
 
 ## License
 
