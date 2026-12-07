@@ -58,6 +58,15 @@ type cursorDrawer interface {
 	drawWithCursor(scr uv.Screen, area uv.Rectangle) (uv.Position, bool)
 }
 
+// scroller is an optional session capability to scroll the visible pane
+// content through the terminal's scrollback history. Positive line counts
+// scroll up towards older output, negative ones scroll down; scrollToBottom
+// returns to the live view.
+type scroller interface {
+	scrollBy(lines int)
+	scrollToBottom()
+}
+
 type pane struct {
 	id       int
 	title    string

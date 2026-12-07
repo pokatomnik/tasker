@@ -171,14 +171,34 @@ error.
 
 ## Controls
 
-| Input                        | Action                                                                                                                 |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Mouse click on the tab bar   | Switch tab.                                                                                                            |
-| Mouse wheel over the tab bar | Scroll the tab list.                                                                                                   |
-| Mouse click on a pane        | Focus that pane (finished panes too); when the window is too small to show every pane, a click cycles the visible one. |
-| Keyboard                     | Sent to the focused running task.                                                                                      |
-| `r` / `R`                    | Restart the focused finished panel.                                                                                    |
-| `Ctrl+C`                     | Forwarded to the focused running task; once no tasks are running, exits tasker.                                        |
+| Input                             | Action                                                                                                                 |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Mouse click on the tab bar        | Switch tab.                                                                                                            |
+| Mouse wheel over the tab bar      | Scroll the tab list.                                                                                                   |
+| Mouse wheel over the focused pane | Scroll the pane output history. The wheel over any other pane is ignored.                                              |
+| Mouse click on a pane             | Focus that pane (finished panes too); when the window is too small to show every pane, a click cycles the visible one. |
+| Keyboard                          | Sent to the focused running task.                                                                                      |
+| `Ctrl+PageUp` / `Ctrl+PageDown`   | Scroll the focused pane by a page, for running and finished panes.                                                     |
+| `PageUp` / `PageDown`             | Scroll the focused finished pane by a page.                                                                            |
+| `r` / `R`                         | Restart the focused finished panel.                                                                                    |
+| `Ctrl+C`                          | Forwarded to the focused running task; once no tasks are running, exits tasker.                                        |
+
+## Scrolling output
+
+Every pane keeps its own output history (scrollback). Only the focused pane
+reacts to scrolling: one mouse wheel notch scrolls three lines, and
+`Ctrl+PageUp` / `Ctrl+PageDown` scroll by almost a full page. A finished pane
+can be scrolled the same way; because it receives no input, plain
+`PageUp` / `PageDown` work there as well.
+
+A running pane receives `PageUp` / `PageDown` as ordinary input, so `Ctrl` is
+required to scroll it instead of stealing keys from the task. Typing anything
+returns the view to the live output. Full-screen applications use the
+terminal's alternate screen, which has no scrollback, so scrolling does
+nothing while they are active.
+
+Restarting a finished pane with `r` / `R` starts a fresh terminal: its
+scrollback and scroll position are discarded.
 
 ## Build targets
 
@@ -233,15 +253,15 @@ internal/
     runconfig/runconfig.go        — RunConfig (PanelsPerTab, LayoutStrategy)
     apperrors/                    — sentinel errors (e.g. ErrNoTasks)
   lib/paths/config_path.go        — default config path resolution
-  lib/terminal/                   — Bubble Tea TUI: layout, rendering, input, restart, tabs
+  lib/terminal/                   — Bubble Tea TUI: layout, rendering, input, scrolling, restart, tabs
                                     (sys_unix.go / sys_windows.go: platform backends)
   use_case/runner/runner.go       — orchestrates terminal.Terminals, adds tasks
 ```
 
 The TUI layer (`internal/lib/terminal`) is built on
 [charmbracelet/bubbletea](https://github.com/charmbracelet/bubbletea) and
-handles all the terminal rendering, tab-bar navigation, panel tiling and input
-routing.
+handles all the terminal rendering, tab-bar navigation, panel tiling, input
+routing and scrollback.
 
 ## Restarting a finished task
 
@@ -268,9 +288,9 @@ only when the focused panel is finished.
 | Linux, macOS, \*BSD | PTY     | Full support: the task runs on a real pseudo-terminal, resize is propagated, Ctrl+C is delivered as SIGINT, and processes left in the task's process group are killed on completion.                                                                                                                                                                                                                             |
 | Windows             | Pipes   | Degraded mode: there is no ConPTY, so programs see redirected stdio — TTY-only/full-screen tools may not render, resize is applied to the layout but not to the child, and Ctrl+C is delivered as a console break event (or as an ETX byte when no console is attached). The task runs in a Job Object, so its process tree is terminated on completion (best effort if the environment forbids the assignment). |
 
-Layout, output rendering, keyboard input, restart and exit handling work on
-every supported platform. tasker never uses a platform shell by itself; see
-[Commands and shell](#commands-and-shell).
+Layout, output rendering, keyboard input, scrollback, restart and exit
+handling work on every supported platform. tasker never uses a platform shell
+by itself; see [Commands and shell](#commands-and-shell).
 
 ## Requirements
 

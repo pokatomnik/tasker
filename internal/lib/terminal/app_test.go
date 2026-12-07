@@ -34,6 +34,41 @@ func newFakeTitled(title, fill string) *fakeSession {
 	return &fakeSession{fill: fill, title: title, doneCh: make(chan struct{})}
 }
 
+// scrollFake is a test session that records scroll requests. It embeds
+// fakeSession so it can be used wherever a regular session is expected.
+type scrollFake struct {
+	*fakeSession
+
+	mu     sync.Mutex
+	scroll int
+}
+
+func newScrollFake(fill string) *scrollFake {
+	return &scrollFake{fakeSession: newFake(fill)}
+}
+
+func (f *scrollFake) scrollBy(lines int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.scroll = max(f.scroll+lines, 0)
+}
+
+func (f *scrollFake) scrollToBottom() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.scroll = 0
+}
+
+func (f *scrollFake) scrollLines() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.scroll
+}
+
+func (f *scrollFake) restart() session {
+	return newScrollFake(f.fill)
+}
+
 func (f *fakeSession) terminalTitle() string {
 	return f.title
 }
@@ -250,6 +285,163 @@ func TestMouseIgnoresNonLeftClickAndOutside(t *testing.T) {
 		if got, want := m.Focused(), 1; got != want {
 			t.Fatalf("%s changed focus to %d, want %d", msg, got, want)
 		}
+	}
+}
+
+func TestMouseWheelScrollsOnlyFocusedPane(t *testing.T) {
+	m := New(MaxFit)
+	m.update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	first := newScrollFake("A")
+	second := newScrollFake("B")
+	m.addSession(first)
+	m.addSession(second)
+
+	wheel := func(button tea.MouseButton, x, y int) tea.MouseMsg {
+		return tea.MouseMsg{Action: tea.MouseActionPress, Button: button, X: x, Y: y}
+	}
+
+	// The wheel over the focused pane scrolls it.
+	m.update(wheel(tea.MouseButtonWheelUp, 10, 5))
+	if got, want := first.scrollLines(), wheelScrollLines; got != want {
+		t.Fatalf("focused pane scroll = %d, want %d", got, want)
+	}
+
+	// The wheel over an inactive pane must not scroll it or the focused one.
+	m.update(wheel(tea.MouseButtonWheelUp, 60, 5))
+	if got := second.scrollLines(); got != 0 {
+		t.Fatalf("inactive pane scroll = %d, want 0", got)
+	}
+	if got, want := first.scrollLines(), wheelScrollLines; got != want {
+		t.Fatalf("focused pane scroll changed to %d, want %d", got, want)
+	}
+
+	// The wheel down returns to the live view and stops there.
+	m.update(wheel(tea.MouseButtonWheelDown, 10, 5))
+	m.update(wheel(tea.MouseButtonWheelDown, 10, 5))
+	if got := first.scrollLines(); got != 0 {
+		t.Fatalf("scroll after wheel down = %d, want 0", got)
+	}
+
+	// After switching focus, the wheel over the second pane scrolls it and
+	// leaves the first one alone.
+	m.update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, X: 60, Y: 5})
+	m.update(wheel(tea.MouseButtonWheelUp, 60, 5))
+	if got, want := second.scrollLines(), wheelScrollLines; got != want {
+		t.Fatalf("scroll of the newly focused pane = %d, want %d", got, want)
+	}
+	if got := first.scrollLines(); got != 0 {
+		t.Fatalf("unfocused pane scroll = %d, want 0", got)
+	}
+}
+
+func TestMouseWheelScrollsFinishedPane(t *testing.T) {
+	m := New(MaxFit)
+	m.update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	first := newScrollFake("A")
+	second := newScrollFake("B")
+	m.addSession(first)
+	p := m.addSession(second)
+
+	m.update(exitMsg{id: p.id})
+	m.update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, X: 60, Y: 5})
+
+	if got, want := m.Focused(), 1; got != want {
+		t.Fatalf("focus = %d, want %d", got, want)
+	}
+
+	m.update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonWheelUp, X: 60, Y: 5})
+	if got, want := second.scrollLines(), wheelScrollLines; got != want {
+		t.Fatalf("finished pane scroll = %d, want %d", got, want)
+	}
+	if got := first.scrollLines(); got != 0 {
+		t.Fatalf("other pane scroll = %d, want 0", got)
+	}
+}
+
+func TestScrollKeysRunningPane(t *testing.T) {
+	m := New(MaxFit)
+	m.update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	s := newScrollFake("A")
+	m.addSession(s)
+
+	page := max(1, currentTab(m).panes[0].content.H-1)
+
+	// A plain PgUp is meant for the running task.
+	m.update(tea.KeyMsg{Type: tea.KeyPgUp})
+	if got, want := s.input(), "\x1b[5~"; got != want {
+		t.Fatalf("running pane received %q, want %q", got, want)
+	}
+	if got := s.scrollLines(); got != 0 {
+		t.Fatalf("plain PgUp scrolled the running pane to %d", got)
+	}
+
+	// Ctrl+PgUp scrolls one page and is not forwarded to the task.
+	m.update(tea.KeyMsg{Type: tea.KeyCtrlPgUp})
+	if got, want := s.scrollLines(), page; got != want {
+		t.Fatalf("scroll after ctrl+pgup = %d, want %d", got, want)
+	}
+	if got, want := s.input(), "\x1b[5~"; got != want {
+		t.Fatalf("running pane received %q, want %q", got, want)
+	}
+
+	// Typing returns the view to the live output.
+	m.update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	if got := s.scrollLines(); got != 0 {
+		t.Fatalf("scroll after typing = %d, want 0", got)
+	}
+	if got, want := s.input(), "\x1b[5~x"; got != want {
+		t.Fatalf("running pane received %q, want %q", got, want)
+	}
+}
+
+func TestScrollKeysFinishedPane(t *testing.T) {
+	m := New(MaxFit)
+	m.update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	s := newScrollFake("A")
+	p := m.addSession(s)
+	m.update(exitMsg{id: p.id})
+
+	page := max(1, p.content.H-1)
+
+	m.update(tea.KeyMsg{Type: tea.KeyPgUp})
+	if got, want := s.scrollLines(), page; got != want {
+		t.Fatalf("scroll after PgUp = %d, want %d", got, want)
+	}
+
+	m.update(tea.KeyMsg{Type: tea.KeyPgDown})
+	if got := s.scrollLines(); got != 0 {
+		t.Fatalf("scroll after PgDown = %d, want 0", got)
+	}
+
+	// Scrolling down from the live view does nothing.
+	m.update(tea.KeyMsg{Type: tea.KeyPgDown})
+	if got := s.scrollLines(); got != 0 {
+		t.Fatalf("scroll below the live view = %d, want 0", got)
+	}
+	if got := s.input(); got != "" {
+		t.Fatalf("finished pane received %q, want nothing", got)
+	}
+}
+
+func TestRestartResetsPaneScroll(t *testing.T) {
+	m := New(MaxFit)
+	m.update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	s := newScrollFake("A")
+	p := m.addSession(s)
+	m.update(exitMsg{id: p.id})
+	s.scrollBy(7)
+
+	m.update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	if p.exited {
+		t.Fatal("pane was not restarted")
+	}
+
+	fresh, ok := p.session.(*scrollFake)
+	if !ok {
+		t.Fatalf("restarted session is %T, want *scrollFake", p.session)
+	}
+	if got := fresh.scrollLines(); got != 0 {
+		t.Fatalf("scroll of the restarted pane = %d, want 0", got)
 	}
 }
 

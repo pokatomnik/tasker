@@ -47,6 +47,11 @@ type Terminal struct {
 	// but not the pair of them.
 	emuMu sync.Mutex
 
+	// scroll is the number of lines the view is scrolled up from the live
+	// screen. 0 shows the live view; positive values show older output from
+	// the scrollback buffer. Protected by emuMu.
+	scroll int
+
 	inputPipeOnce sync.Once
 }
 
@@ -276,7 +281,9 @@ func (t *Terminal) pump(handle *ptyHandle, wr io.Writer, stop <-chan struct{}) {
 		n, err := handle.Read(buf, stop)
 		if n > 0 {
 			t.emuMu.Lock()
+			before := t.screen.ScrollbackLen()
 			_, _ = t.screen.Write(buf[:n])
+			t.anchorScrollLocked(before)
 			t.emuMu.Unlock()
 			if wr != nil {
 				_, _ = wr.Write(buf[:n])
@@ -469,6 +476,7 @@ func (t *Terminal) resizeLocked(width, height int) {
 	t.width, t.height = width, height
 	t.emuMu.Lock()
 	t.screen.Resize(width, height)
+	t.clampScrollLocked()
 	t.emuMu.Unlock()
 
 	if t.handle != nil {
@@ -499,12 +507,19 @@ func (t *Terminal) drawWithCursor(scr uv.Screen, area uv.Rectangle) (uv.Position
 	// Draw into a temporary buffer the size of area: anything that does not fit
 	// is discarded, even if the emulator has not resized yet.
 	tmp := uv.NewScreenBuffer(width, height)
-	t.screen.Draw(&tmp, uv.Rect(0, 0, width, height))
+	t.drawContentLocked(&tmp, width, height)
 
 	for y := 0; y < height; y++ {
 		for x := 0; x < width; {
 			cell := tmp.CellAt(x, y)
 			if cell == nil || cell.Width <= 0 {
+				x++
+				continue
+			}
+
+			// A wide glyph cut by the pane edge would overlap the neighboring
+			// pane or the frame, so it is clipped entirely.
+			if x+cell.Width > width {
 				x++
 				continue
 			}
@@ -518,10 +533,129 @@ func (t *Terminal) drawWithCursor(scr uv.Screen, area uv.Rectangle) (uv.Position
 		}
 	}
 
-	if t.screen.CursorHidden() {
+	// A scrolled view shows history: the live cursor position does not match
+	// what is on screen, so it is not drawn.
+	if t.scroll > 0 || t.screen.CursorHidden() {
 		return uv.Position{}, false
 	}
 	return t.screen.CursorPosition(), true
+}
+
+// drawContentLocked draws the visible part of the terminal into dst.
+// Without scrolling the live screen is drawn as is. When scrolled up, the view
+// is moved down by scroll lines and the freed rows at the top are filled with
+// lines from the scrollback buffer. Called with emuMu held.
+func (t *Terminal) drawContentLocked(dst *uv.ScreenBuffer, width, height int) {
+	t.clampScrollLocked()
+
+	sb := t.screen.Scrollback()
+	sbLen := 0
+	if sb != nil {
+		sbLen = sb.Len()
+	}
+
+	t.screen.Draw(dst, uv.Rect(0, 0, width, height))
+	if t.scroll == 0 {
+		return
+	}
+
+	shift := min(t.scroll, height)
+
+	// Move the live screen down by the number of history lines on screen,
+	// bottom-up so the rows are not overwritten before they are copied.
+	for y := height - 1; y >= shift; y-- {
+		copy(dst.Lines[y], dst.Lines[y-shift])
+	}
+
+	// Fill the freed rows at the top with scrollback lines. The row above the
+	// live screen starts at scrollbackLen-scroll, so the live screen top stays
+	// at the same virtual position when new output arrives.
+	blank := uv.EmptyCell
+	start := sbLen - t.scroll
+
+	for y := 0; y < shift; y++ {
+		row := dst.Lines[y]
+		for x := range row {
+			row[x] = blank
+		}
+
+		idx := start + y
+		if idx < 0 || idx >= sbLen {
+			continue
+		}
+
+		line := sb.Line(idx)
+		n := min(len(row), len(line))
+		copy(row[:n], line[:n])
+	}
+}
+
+// scrollBy scrolls the view by lines: positive values move towards older
+// output, negative values towards the live screen. The offset is clamped to
+// the scrollback length. The alternate screen has no scrollback, so scrolling
+// does nothing while a full-screen application is active.
+func (t *Terminal) scrollBy(lines int) {
+	if lines == 0 {
+		return
+	}
+
+	t.emuMu.Lock()
+	t.scroll = t.clampScroll(t.scroll + lines)
+	t.emuMu.Unlock()
+}
+
+// scrollToBottom returns to the live screen view.
+func (t *Terminal) scrollToBottom() {
+	t.emuMu.Lock()
+	t.scroll = 0
+	t.emuMu.Unlock()
+}
+
+// scrollLines reports how many lines the view is scrolled up. Used by tests.
+func (t *Terminal) scrollLines() int {
+	t.emuMu.Lock()
+	defer t.emuMu.Unlock()
+	return t.scroll
+}
+
+// clampScrollLocked clamps the current scroll offset to the available
+// scrollback. Called with emuMu held.
+func (t *Terminal) clampScrollLocked() {
+	t.scroll = t.clampScroll(t.scroll)
+}
+
+// clampScroll returns offset clamped to [0, scrollbackLen]. A full-screen
+// application uses the alternate screen, which has no scrollback. Called with
+// emuMu held.
+func (t *Terminal) clampScroll(offset int) int {
+	if offset <= 0 {
+		return 0
+	}
+	if t.screen.IsAltScreen() {
+		return 0
+	}
+	return min(offset, t.screen.ScrollbackLen())
+}
+
+// anchorScrollLocked keeps a scrolled view on the same content when new lines
+// move from the live screen into the scrollback. before is the scrollback
+// length before the output was written. Called with emuMu held.
+func (t *Terminal) anchorScrollLocked(before int) {
+	if t.scroll == 0 {
+		return
+	}
+
+	// The alternate screen does not use scrollback: keep a full-screen
+	// application live instead of showing stale history from the main screen.
+	if t.screen.IsAltScreen() {
+		t.scroll = 0
+		return
+	}
+
+	after := t.screen.ScrollbackLen()
+	if after > before {
+		t.scroll = min(t.scroll+(after-before), after)
+	}
 }
 
 // render returns the current terminal screen contents as a string with ANSI.
@@ -532,12 +666,13 @@ func (t *Terminal) render() string {
 // cursor reports the emulator cursor position and whether it is visible. Applications
 // that hide the cursor (full-screen TUIs) get visible=false, while those awaiting
 // input get true, and then the pane can show a blinking cursor. Both values
-// are read under a single lock so two output frames are not mixed.
+// are read under a single lock so two output frames are not mixed. A scrolled
+// view shows history, so its cursor is hidden.
 func (t *Terminal) cursor() (uv.Position, bool) {
 	t.emuMu.Lock()
 	defer t.emuMu.Unlock()
 
-	if t.screen.CursorHidden() {
+	if t.scroll > 0 || t.screen.CursorHidden() {
 		return uv.Position{}, false
 	}
 	return t.screen.CursorPosition(), true

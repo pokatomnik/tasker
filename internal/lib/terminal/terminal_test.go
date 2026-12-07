@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -591,6 +592,140 @@ func TestTerminalDrawWithCursorHidden(t *testing.T) {
 	scr := uv.NewScreenBuffer(20, 5)
 	if _, visible := term.drawWithCursor(&scr, uv.Rect(0, 0, 20, 5)); visible {
 		t.Fatal("cursor must be hidden after DECSET 25l")
+	}
+}
+
+// writeScrollback fills a 10x3 terminal so that its two oldest lines ("one",
+// "two") are in the scrollback and the live screen shows "three", "four",
+// "five".
+func writeScrollback(t *testing.T, term *Terminal) {
+	t.Helper()
+
+	term.resize(10, 3)
+	if _, err := term.screen.Write([]byte("one\r\ntwo\r\nthree\r\nfour\r\nfive")); err != nil {
+		t.Fatalf("write to screen: %v", err)
+	}
+}
+
+func drawLines(term *Terminal, width, height int) []string {
+	scr := uv.NewScreenBuffer(width, height)
+	term.draw(&scr, uv.Rect(0, 0, width, height))
+	return strings.Split(scr.String(), "\n")
+}
+
+func TestTerminalScrollShowsScrollback(t *testing.T) {
+	term := NewTerminal("", "", nil, nil)
+	writeScrollback(t, term)
+
+	if got, want := drawLines(term, 10, 3), []string{"three", "four", "five"}; !slices.Equal(got, want) {
+		t.Fatalf("live view = %q, want %q", got, want)
+	}
+
+	term.scrollBy(1)
+	if got, want := drawLines(term, 10, 3), []string{"two", "three", "four"}; !slices.Equal(got, want) {
+		t.Fatalf("after scrolling one line = %q, want %q", got, want)
+	}
+
+	term.scrollBy(1)
+	if got, want := drawLines(term, 10, 3), []string{"one", "two", "three"}; !slices.Equal(got, want) {
+		t.Fatalf("after scrolling two lines = %q, want %q", got, want)
+	}
+
+	// The view cannot go above the oldest scrollback line.
+	term.scrollBy(100)
+	if got, want := term.scrollLines(), 2; got != want {
+		t.Fatalf("scroll offset = %d, want %d", got, want)
+	}
+	if got, want := drawLines(term, 10, 3), []string{"one", "two", "three"}; !slices.Equal(got, want) {
+		t.Fatalf("at the top = %q, want %q", got, want)
+	}
+
+	term.scrollBy(-100)
+	if got, want := drawLines(term, 10, 3), []string{"three", "four", "five"}; !slices.Equal(got, want) {
+		t.Fatalf("after scrolling back = %q, want %q", got, want)
+	}
+}
+
+func TestTerminalScrollHidesCursor(t *testing.T) {
+	term := NewTerminal("", "", nil, nil)
+	writeScrollback(t, term)
+	term.scrollBy(1)
+
+	scr := uv.NewScreenBuffer(10, 3)
+	if _, visible := term.drawWithCursor(&scr, uv.Rect(0, 0, 10, 3)); visible {
+		t.Fatal("cursor must be hidden in a scrolled view")
+	}
+	if _, visible := term.cursor(); visible {
+		t.Fatal("cursor() must report hidden in a scrolled view")
+	}
+
+	term.scrollToBottom()
+	if _, visible := term.cursor(); !visible {
+		t.Fatal("cursor() must be visible at the live view")
+	}
+}
+
+func TestTerminalScrollStaysAnchoredOnOutput(t *testing.T) {
+	term := NewTerminal("", "", nil, nil)
+	writeScrollback(t, term)
+	term.scrollBy(1)
+
+	// New output pushes the top live line into the scrollback. The view must
+	// stay on the same content instead of following the live screen.
+	term.emuMu.Lock()
+	before := term.screen.ScrollbackLen()
+	_, _ = term.screen.Write([]byte("\r\nsix"))
+	term.anchorScrollLocked(before)
+	term.emuMu.Unlock()
+
+	if got, want := term.scrollLines(), 2; got != want {
+		t.Fatalf("scroll offset = %d, want %d", got, want)
+	}
+	if got, want := drawLines(term, 10, 3), []string{"two", "three", "four"}; !slices.Equal(got, want) {
+		t.Fatalf("anchored view = %q, want %q", got, want)
+	}
+}
+
+func TestTerminalAltScreenDisablesScrolling(t *testing.T) {
+	term := NewTerminal("", "", nil, nil)
+	writeScrollback(t, term)
+	term.scrollBy(2)
+
+	// A full-screen application enters the alternate screen and must stay
+	// live: its screen has no scrollback.
+	term.emuMu.Lock()
+	before := term.screen.ScrollbackLen()
+	_, _ = term.screen.Write([]byte("\x1b[?1049h"))
+	term.anchorScrollLocked(before)
+	term.emuMu.Unlock()
+
+	if got := term.scrollLines(); got != 0 {
+		t.Fatalf("scroll offset in the alternate screen = %d, want 0", got)
+	}
+
+	term.scrollBy(1)
+	if got := term.scrollLines(); got != 0 {
+		t.Fatalf("scroll offset after scrolling the alternate screen = %d, want 0", got)
+	}
+}
+
+func TestTerminalRestartResetsScrollback(t *testing.T) {
+	term := NewTerminal("", "", nil, nil)
+	writeScrollback(t, term)
+	term.scrollBy(2)
+
+	fresh, ok := term.restart().(*Terminal)
+	if !ok {
+		t.Fatalf("restart returned %T, want *Terminal", term.restart())
+	}
+	if got := fresh.scrollLines(); got != 0 {
+		t.Fatalf("scroll offset after restart = %d, want 0", got)
+	}
+	if got := fresh.screen.ScrollbackLen(); got != 0 {
+		t.Fatalf("scrollback after restart = %d lines, want 0", got)
+	}
+	if got := strings.TrimSpace(strings.Join(drawLines(fresh, 10, 3), "")); got != "" {
+		t.Fatalf("restarted terminal is not blank: %q", got)
 	}
 }
 
