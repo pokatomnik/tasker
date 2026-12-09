@@ -15,7 +15,7 @@ func (t *Terminals) view() string {
 
 	t.syncExited()
 
-	if t.width <= 0 || t.height <= 0 || len(t.tabs) == 0 {
+	if t.width <= 0 || t.height <= 0 || (len(t.tabs) == 0 && !t.quitDialog) {
 		return ""
 	}
 
@@ -46,6 +46,10 @@ func (t *Terminals) view() string {
 		t.drawInputError(tab, &scr)
 		t.drawOuterFrame(tab, &scr)
 		t.drawSeparators(tab, &scr)
+	}
+
+	if t.quitDialog {
+		t.drawQuitDialog(&scr)
 	}
 
 	return scr.Render()
@@ -195,6 +199,10 @@ func truncateTitle(title string) string {
 // the application, or for a position outside the pane content. The check is
 // shared by drawing and blink scheduling. Called with stateMu held.
 func (t *Terminals) activeCursor() (*pane, uv.Position, bool) {
+	if t.quitDialog {
+		return nil, uv.Position{}, false
+	}
+
 	tab := t.activeTabLocked()
 	if tab == nil || tab.focus < 0 || tab.focus >= len(tab.panes) {
 		return nil, uv.Position{}, false
@@ -240,7 +248,7 @@ func (t *Terminals) cursorTarget(tab *tab) (*pane, uv.Position, bool) {
 // visible. The cursor is drawn in reverse video over the pane content and
 // does not go beyond its bounds.
 func (t *Terminals) drawCursor(p *pane, pos uv.Position, ok bool, scr *uv.ScreenBuffer) {
-	if !t.cursorOn || !ok || p == nil {
+	if t.quitDialog || !t.cursorOn || !ok || p == nil {
 		return
 	}
 	if p.exited || pos.X < 0 || pos.Y < 0 || pos.X >= p.content.W || pos.Y >= p.content.H {

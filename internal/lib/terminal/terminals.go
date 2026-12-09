@@ -40,6 +40,10 @@ type Terminals struct {
 	blinking bool
 	cursorOn bool
 
+	// Quit confirmation state, protected by stateMu. Cancel is selected by default.
+	quitDialog   bool
+	quitSelected bool
+
 	lastWidth, lastHeight int
 }
 

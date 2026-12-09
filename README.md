@@ -182,6 +182,19 @@ error.
 | `PageUp` / `PageDown`             | Scroll the focused finished pane by a page.                                                                            |
 | `r` / `R`                         | Restart the focused finished panel.                                                                                    |
 | `Ctrl+C`                          | Forwarded to the focused running task; once no tasks are running, exits tasker.                                        |
+| `Ctrl+Q`                          | Open quit confirmation, regardless of which tasks are running or finished.                                             |
+
+## Quitting
+
+Press `Ctrl+Q` to open a confirmation dialog over the terminals. `Cancel` is
+selected initially; use `Left` / `Right` to choose between `Cancel` and the
+primary `Quit` button, then press `Enter`. The buttons can also be clicked.
+`Cancel` or `Esc` closes the dialog and returns input to the focused task.
+Confirming `Quit` stops all running tasks and exits tasker.
+
+While the dialog is open, keyboard and mouse input do not reach the panes or
+tabs, but task output continues to update. Plain `q` remains ordinary task
+input.
 
 ## Scrolling output
 
@@ -266,11 +279,10 @@ routing and scrollback.
 ## Restarting a finished task
 
 When the focused panel finishes, its header shows `(Active, Finished)`,
-and the tab bar gains an extra shortcut to the left of
-`Ctrl+C - Exit`:
+and the tab bar gains an extra shortcut to the left of the exit shortcuts:
 
 ```
-r -> Restart   Ctrl+C - Exit
+r -> Restart   Ctrl+C - Exit   Ctrl+Q - Quit
 ```
 
 Press `r` (or `R`) to run exactly the same command with the same arguments

@@ -16,12 +16,15 @@ type shortcut struct {
 // from actual behavior. The restart hint is shown only when the focused pane
 // has finished, because that is the only state in which it works.
 func (t *Terminals) shortcuts() []shortcut {
-	items := make([]shortcut, 0, 2)
+	items := make([]shortcut, 0, 3)
 	if t.activePaneFinished() {
 		items = append(items, shortcut{keys: "r", action: "Restart", sep: " -> "})
 	}
 
-	return append(items, shortcut{keys: "Ctrl+C", action: "Exit"})
+	return append(items,
+		shortcut{keys: "Ctrl+C", action: "Exit"},
+		shortcut{keys: "Ctrl+Q", action: "Quit"},
+	)
 }
 
 // activePaneFinished reports whether the focused pane on the active tab has

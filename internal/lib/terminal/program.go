@@ -111,7 +111,11 @@ func (t *Terminals) update(msg tea.Msg) tea.Cmd {
 		t.scrollToActive()
 		t.relayout()
 	case tea.MouseMsg:
-		t.handleMouse(tea.MouseEvent(msg))
+		if t.quitDialog {
+			cmd = t.handleQuitMouse(tea.MouseEvent(msg))
+		} else {
+			t.handleMouse(tea.MouseEvent(msg))
+		}
 	case tea.KeyMsg:
 		cmd = t.handleKey(msg)
 	case outputMsg:

@@ -70,6 +70,9 @@ func (c *Runner) Run(ctx context.Context, tasks []task.Task) error {
 		MaxPanelsPerTab: p,
 	})
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	for _, task := range tasks {
 		m.Add(ctx, terminal.NewTerminal(
 			task.Name,
@@ -80,6 +83,8 @@ func (c *Runner) Run(ctx context.Context, tasks []task.Task) error {
 	}
 
 	err = m.Run(ctx)
+	// The UI can quit while tasks are still running; stop them before waiting.
+	cancel()
 	m.Wait()
 
 	if err != nil {

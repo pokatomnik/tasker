@@ -134,10 +134,19 @@ func restartKey(msg tea.KeyMsg) bool {
 	return msg.Runes[0] == 'r' || msg.Runes[0] == 'R'
 }
 
-// handleKey sends the key to the active terminal. A finished active pane
-// reacts to the restart shortcut and to scroll keys; if no running terminals
-// remain, the application handles Ctrl+C itself.
+// handleKey handles global quit confirmation before routing input to the
+// active terminal. A finished pane reacts to restart and scroll keys; if no
+// running terminals remain, the application handles Ctrl+C itself.
 func (t *Terminals) handleKey(msg tea.KeyMsg) tea.Cmd {
+	if t.quitDialog {
+		return t.handleQuitKey(msg)
+	}
+	if msg.Type == tea.KeyCtrlQ && !msg.Alt && !msg.Paste {
+		t.quitDialog = true
+		t.quitSelected = false
+		return nil
+	}
+
 	t.syncExited()
 
 	if t.runningCount() == 0 && msg.Type == tea.KeyCtrlC {

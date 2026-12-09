@@ -986,7 +986,7 @@ func TestTruncateTitle(t *testing.T) {
 
 func TestShortcutHelpText(t *testing.T) {
 	m := New(MaxFit)
-	if got, want := m.shortcutHelp(), "Ctrl+C - Exit"; got != want {
+	if got, want := m.shortcutHelp(), "Ctrl+C - Exit   Ctrl+Q - Quit"; got != want {
 		t.Fatalf("shortcut help = %q, want %q", got, want)
 	}
 }
@@ -994,13 +994,13 @@ func TestShortcutHelpText(t *testing.T) {
 func TestRestartShortcutShownOnlyForFinishedActivePane(t *testing.T) {
 	m, _ := newTestTerminals(t, MaxFit, 2)
 
-	if got, want := m.shortcutHelp(), "Ctrl+C - Exit"; got != want {
+	if got, want := m.shortcutHelp(), "Ctrl+C - Exit   Ctrl+Q - Quit"; got != want {
 		t.Fatalf("running pane shortcut help = %q, want %q", got, want)
 	}
 
 	// A finished pane that is not active does not affect the shortcut hint.
 	m.update(exitMsg{id: currentTab(m).panes[1].id})
-	if got, want := m.shortcutHelp(), "Ctrl+C - Exit"; got != want {
+	if got, want := m.shortcutHelp(), "Ctrl+C - Exit   Ctrl+Q - Quit"; got != want {
 		t.Fatalf("finished inactive pane shortcut help = %q, want %q", got, want)
 	}
 
@@ -1012,7 +1012,7 @@ func TestRestartShortcutShownOnlyForFinishedActivePane(t *testing.T) {
 		Y:      5,
 	})
 
-	want := "r -> Restart   Ctrl+C - Exit"
+	want := "r -> Restart   Ctrl+C - Exit   Ctrl+Q - Quit"
 	if got := m.shortcutHelp(); got != want {
 		t.Fatalf("finished active pane shortcut help = %q, want %q", got, want)
 	}
@@ -1029,7 +1029,7 @@ func TestRestartShortcutShownOnlyForFinishedActivePane(t *testing.T) {
 	if currentTab(m).panes[1].exited {
 		t.Fatal("pane was not restarted")
 	}
-	if got, want := m.shortcutHelp(), "Ctrl+C - Exit"; got != want {
+	if got, want := m.shortcutHelp(), "Ctrl+C - Exit   Ctrl+Q - Quit"; got != want {
 		t.Fatalf("shortcut help after restart = %q, want %q", got, want)
 	}
 }
@@ -1073,8 +1073,8 @@ func TestShortcutHelpRightAligned(t *testing.T) {
 
 	raw := m.view()
 	row, _, _ := strings.Cut(ansi.Strip(raw), "\n")
-	if !strings.HasSuffix(row, "Ctrl+C - Exit") {
-		t.Fatalf("tab bar = %q, want suffix %q", row, "Ctrl+C - Exit")
+	if !strings.HasSuffix(row, "Ctrl+C - Exit   Ctrl+Q - Quit") {
+		t.Fatalf("tab bar = %q, want suffix %q", row, "Ctrl+C - Exit   Ctrl+Q - Quit")
 	}
 	if !strings.Contains(raw, "38;2;102;102;102") {
 		t.Fatalf("shortcut help is not rendered dark gray")
@@ -1950,7 +1950,7 @@ func TestRestartRunsSameCommand(t *testing.T) {
 	if got, want := p.runID, 1; got != want {
 		t.Fatalf("first run generation = %d, want %d", got, want)
 	}
-	if got, want := m.shortcutHelp(), "r -> Restart   Ctrl+C - Exit"; got != want {
+	if got, want := m.shortcutHelp(), "r -> Restart   Ctrl+C - Exit   Ctrl+Q - Quit"; got != want {
 		t.Fatalf("shortcut help = %q, want %q", got, want)
 	}
 
