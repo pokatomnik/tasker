@@ -19,6 +19,9 @@ func (c *Config) Init(path string) error {
 	}
 
 	config, err := parseConfig(string(contents))
+	if err != nil {
+		return err
+	}
 
 	c.config = config
 
