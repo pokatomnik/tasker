@@ -77,16 +77,20 @@ jobs:
         run: |
           mkdir -p dist
           go build -trimpath -buildvcs=false -ldflags "-s -w" -o "dist/${{ matrix.binary }}" ./cmd/tasker
+          cp LICENSE README.md dist/
 
       - name: Package (tar.gz)
         if: matrix.archive == 'tar.gz'
         shell: bash
-        run: tar -czf "dist/${ARTIFACT}.tar.gz" -C dist "${{ matrix.binary }}" -C . LICENSE README.md
+        run: |
+          cd dist
+          tar -czf "${ARTIFACT}.tar.gz" "${{ matrix.binary }}" LICENSE README.md
 
       - name: Package (zip)
         if: matrix.archive == 'zip'
         shell: pwsh
-        run: Compress-Archive -Path 'dist\${{ matrix.binary }}', 'LICENSE', 'README.md' -DestinationPath "dist\$env:ARTIFACT.zip"
+        run: |
+          Compress-Archive -Path 'dist\${{ matrix.binary }}', 'dist\LICENSE', 'dist\README.md' -DestinationPath "dist\$env:ARTIFACT.zip"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
