@@ -125,8 +125,12 @@ tasks:
 ### Editor autocompletion
 
 The repository ships `tasker.schema.json` — a JSON Schema generated from the
-config structs. Point the YAML language server at it to get autocompletion and
-validation in your editor:
+config structs. Point your editor's YAML language server at it to get
+autocompletion and validation.
+
+Editors that use the Red Hat `yaml-language-server` (VS Code with the YAML
+extension, Zed, Neovim's `yamlls`, Helix, …) recognise an in-file modeline
+comment:
 
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/pokatomnik/tasker/dungeon-master/tasker.schema.json
@@ -136,6 +140,11 @@ tasks:
       command: go
       args: ["run", "./cmd/api"]
 ```
+
+Other editors can map the schema to the config file in their settings instead
+(e.g. `yaml.schemas` in VS Code/Zed, or _JSON Schema Mappings_ in JetBrains
+IDEs). A `$schema:` key in the config body is not an option: tasker rejects
+unknown fields, and the schema itself sets `additionalProperties: false`.
 
 The schema is derived from the Go types in `cmd/tasker/config/types.go`
 (including struct tags and the `LayoutStrategy` constants). Regenerate it with
