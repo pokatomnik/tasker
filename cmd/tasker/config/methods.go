@@ -43,7 +43,7 @@ func (c *Config) GetTasks() ([]task.Task, error) {
 		result = append(result, task.Task{
 			Name: t.Name,
 			Cmd:  cmd,
-			Env:  t.Env,
+			Env:  t.Cmd.Env,
 		})
 	}
 

@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "Cmd": {
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "args": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "command"
+      ]
+    },
+    "Task": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "cmd": {
+          "$ref": "#/$defs/Cmd"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "cmd"
+      ]
+    }
+  },
+  "properties": {
+    "tasks": {
+      "items": {
+        "$ref": "#/$defs/Task"
+      },
+      "type": "array",
+      "minItems": 1
+    },
+    "layout": {
+      "type": "string",
+      "enum": [
+        "golden_ratio",
+        "max_fit"
+      ],
+      "default": "golden_ratio"
+    },
+    "panelsPerTab": {
+      "type": "integer",
+      "maximum": 5,
+      "minimum": 1,
+      "default": 1
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "required": [
+    "tasks"
+  ],
+  "title": "tasker config"
+}
