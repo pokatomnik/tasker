@@ -19,32 +19,9 @@ permissions:
 
 jobs:
   build:
-    name: Build ${{ matrix.name }}
-    runs-on: ${{ matrix.runner }}
+    name: Build
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Latest GitHub-hosted runner images (see actions/runner-images).
-          - name: macOS arm64
-            runner: macos-26
-            goos: darwin
-            goarch: arm64
-            binary: tasker
-            archive: tar.gz
-          - name: Windows x86_64
-            runner: windows-2025
-            goos: windows
-            goarch: amd64
-            binary: tasker.exe
-            archive: zip
-          - name: Linux x86_64
-            runner: ubuntu-26.04
-            goos: linux
-            goarch: amd64
-            binary: tasker
-            archive: tar.gz
     env:
       BRANCH: ${{ inputs.branch || github.ref_name }}
     steps:
@@ -65,36 +42,57 @@ jobs:
           version="${BRANCH#refs/heads/}"
           version="${version//\//-}"
           echo "VERSION=${version}" >> "$GITHUB_ENV"
-          echo "ARTIFACT=tasker_${version}_${{ matrix.goos }}_${{ matrix.goarch }}" >> "$GITHUB_ENV"
-          echo "Building version ${version} for ${{ matrix.goos }}/${{ matrix.goarch }}"
+          echo "ARTIFACT=tasker_${version}" >> "$GITHUB_ENV"
+          echo "Building version ${version}"
 
       - name: Build
         shell: bash
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: '0'
         run: |
-          mkdir -p dist
-          go build -trimpath -buildvcs=false -ldflags "-s -w" -o "dist/${{ matrix.binary }}" ./cmd/tasker
-          cp LICENSE README.md dist/
+          targets=(
+            "darwin arm64 tar.gz"
+            "windows amd64 zip"
+            "linux amd64 tar.gz"
+          )
+          for target in "${targets[@]}"; do
+            read -r goos goarch archive_kind <<< "$target"
+            if [ "$goos" = "windows" ]; then
+              binary="tasker.exe"
+            else
+              binary="tasker"
+            fi
 
-      - name: Package (tar.gz)
-        if: matrix.archive == 'tar.gz'
-        shell: bash
-        run: |
-          cd dist
-          tar -czf "${ARTIFACT}.tar.gz" "${{ matrix.binary }}" LICENSE README.md
+            stage="dist/${goos}_${goarch}"
+            mkdir -p "$stage"
+            GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 \
+              go build -trimpath -buildvcs=false -ldflags "-s -w" -o "${stage}/${binary}" ./cmd/tasker
+            cp LICENSE README.md "$stage/"
 
-      - name: Package (zip)
-        if: matrix.archive == 'zip'
-        shell: pwsh
-        run: |
-          Compress-Archive -Path 'dist\${{ matrix.binary }}', 'dist\LICENSE', 'dist\README.md' -DestinationPath "dist\$env:ARTIFACT.zip"
+            archive="${ARTIFACT}_${goos}_${goarch}.${archive_kind}"
+            if [ "$archive_kind" = "zip" ]; then
+              (cd "$stage" && zip -q "../${archive}" "$binary" LICENSE README.md)
+            else
+              (cd "$stage" && tar -czf "../${archive}" "$binary" LICENSE README.md)
+            fi
+            echo "Built dist/${archive}"
+          done
 
-      - name: Upload artifact
+      - name: Upload macOS arm64
         uses: actions/upload-artifact@v7
         with:
-          path: dist/${{ env.ARTIFACT }}.${{ matrix.archive }}
+          path: dist/${{ env.ARTIFACT }}_darwin_arm64.tar.gz
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload Windows x86_64
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/${{ env.ARTIFACT }}_windows_amd64.zip
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload Linux x86_64
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/${{ env.ARTIFACT }}_linux_amd64.tar.gz
           archive: false
           if-no-files-found: error
