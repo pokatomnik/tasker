@@ -15,7 +15,7 @@ on:
 run-name: Build ${{ inputs.branch || github.ref_name }}
 
 permissions:
-  contents: read
+  contents: write # required to create the release and its tag
 
 jobs:
   build:
@@ -96,3 +96,22 @@ jobs:
           path: dist/${{ env.ARTIFACT }}_linux_amd64.tar.gz
           archive: false
           if-no-files-found: error
+
+      - name: Tag release
+        shell: bash
+        run: |
+          # Branch names are versions, so the tag always follows the built commit.
+          git tag -f "${VERSION}" "$(git rev-parse HEAD)"
+          git push --force origin "refs/tags/${VERSION}"
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ env.VERSION }}
+          name: ${{ env.VERSION }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/${{ env.ARTIFACT }}_darwin_arm64.tar.gz
+            dist/${{ env.ARTIFACT }}_windows_amd64.zip
+            dist/${{ env.ARTIFACT }}_linux_amd64.tar.gz
