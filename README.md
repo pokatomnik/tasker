@@ -25,15 +25,18 @@ Typical use cases:
 
 ## Quick start
 
+Build tasks are defined in [`Taskfile.yml`](Taskfile.yml) and use
+[Task](https://taskfile.dev/). Run `task --list` to see everything available.
+
 ```bash
 # Build
-make build
+task build
 
 # Run (looks for ~/.config/tasker/config.yaml)
 ./bin/tasker
 
 # Or install to ~/go/bin
-make install
+task install
 tasker
 ```
 
@@ -118,6 +121,27 @@ tasks:
 | `tasks[].cmd.command` | string           | —              | Executable name or path. Not a command line; pass arguments via `args`.                                                           |
 | `tasks[].cmd.args`    | array of strings | `[]`           | Arguments passed to the executable verbatim, one argv entry per item.                                                             |
 | `tasks[].env`         | object           | `{}`           | Extra environment variables, merged into the inherited environment (same-named variables are overridden).                         |
+
+### Editor autocompletion
+
+The repository ships `tasker.schema.json` — a JSON Schema generated from the
+config structs. Point the YAML language server at it to get autocompletion and
+validation in your editor:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/pokatomnik/tasker/dungeon-master/tasker.schema.json
+tasks:
+  - name: api
+    cmd:
+      command: go
+      args: ["run", "./cmd/api"]
+```
+
+The schema is derived from the Go types in `cmd/tasker/config/types.go`
+(including struct tags and the `LayoutStrategy` constants). Regenerate it with
+`go generate ./...` or `task schema` after changing those types; the generator
+is declared as a module tool and can also be run directly via
+`go tool schemagen -out tasker.schema.json`.
 
 ### Commands and shell
 
@@ -213,38 +237,42 @@ nothing while they are active.
 Restarting a finished pane with `r` / `R` starts a fresh terminal: its
 scrollback and scroll position are discarded.
 
-## Build targets
+## Build tasks
 
-| Target              | Description                                            |
+| Task                | Description                                            |
 | ------------------- | ------------------------------------------------------ |
-| `make` / `make all` | Same as `make build` (default).                        |
-| `make build`        | Compile the binary to `bin/tasker`.                    |
-| `make run`          | Run directly from source without building.             |
-| `make install`      | Install to `~/go/bin/tasker` (override with `PREFIX`). |
-| `make uninstall`    | Remove the installed binary.                           |
-| `make test`         | Run the test suite.                                    |
-| `make test-race`    | Run tests with the race detector (needs cgo).          |
-| `make fmt`          | Format Go sources.                                     |
-| `make vet`          | Run `go vet`.                                          |
-| `make lint`         | Run golangci-lint.                                     |
-| `make tidy`         | Tidy `go.mod` / `go.sum`.                              |
-| `make check`        | fmt + vet + lint + test.                               |
-| `make clean`        | Remove `bin/` and Go build cache.                      |
-| `make version`      | Print the version derived from git.                    |
-| `make help`         | Show all targets.                                      |
+| `task` / `task all` | Same as `task build` (default).                        |
+| `task build`        | Compile the binary to `bin/tasker`.                    |
+| `task run`          | Run directly from source without building.             |
+| `task install`      | Install to `~/go/bin/tasker` (override with `PREFIX`). |
+| `task uninstall`    | Remove the installed binary.                           |
+| `task test`         | Run the test suite.                                    |
+| `task test-race`    | Run tests with the race detector (needs cgo).          |
+| `task fmt`          | Format Go sources.                                     |
+| `task vet`          | Run `go vet`.                                          |
+| `task lint`         | Run golangci-lint.                                     |
+| `task schema`       | Regenerate `tasker.schema.json` from the config types. |
+| `task tidy`         | Tidy `go.mod` / `go.sum`.                              |
+| `task check`        | fmt + vet + lint + test.                               |
+| `task clean`        | Remove `bin/` and Go build cache.                      |
+| `task version`      | Print the version derived from git.                    |
+| `task help`         | Show all tasks (same as `task --list`).                |
 
 ### Overriding defaults
 
 ```bash
 # Custom Go binary
-make GO=/opt/go/bin/go
+task build GO=/opt/go/bin/go
 
 # Custom install prefix
-make install PREFIX=/usr/local
+task install PREFIX=/usr/local
 
 # Custom ldflags (e.g. embed version)
-make LDFLAGS="-X main.version=1.2.3"
+task build LDFLAGS="-X main.version=1.2.3"
 ```
+
+The same values can be supplied through the environment, e.g.
+`GO=/opt/go/bin/go task build`.
 
 ## Architecture (brief)
 
@@ -256,6 +284,7 @@ cmd/tasker/
     config.go      — YAML parsing and constructor (New, parseConfig)
     methods.go     — Init(path) and config getters (GetTasks, GetPanelsPerTab, …)
     types.go       — schema types: config, task, cmd, env
+  schemagen/       — JSON Schema generator for tasker.schema.json
 
 internal/
   controllers/root/controller.go  — cobra root command: resolves the config path

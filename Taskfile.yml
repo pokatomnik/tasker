@@ -1,0 +1,157 @@
+# Taskfile for tasker — terminal multi-panel task runner
+#
+# Every command produces static, dependency-free binaries: CGO is disabled
+# by default and only enabled for the race detector task.
+#
+# Override anything on the command line, e.g.:
+#   task build GO=/opt/go/bin/go
+#   task install PREFIX=/opt/local
+#   task build LDFLAGS="-X main.version=1.2.3"
+#
+# The same values can be supplied through the environment, e.g.:
+#   GO=/opt/go/bin/go task build
+
+version: '3'
+
+vars:
+  PROJECT: tasker
+  CMD: ./cmd/tasker
+  BUILDDIR: bin
+  TARGET: '{{.BUILDDIR}}/{{.PROJECT}}'
+
+  # --- Toolchain (user-overridable) -----------------------------------------
+  GO: '{{.GO | default "go"}}'
+  GOFLAGS: '{{.GOFLAGS | default ""}}'
+
+  # Size optimizations applied to build and install artifacts:
+  #   -trimpath        strip local filesystem paths from the binary
+  #   -buildvcs=false  omit VCS metadata
+  #   -s -w            strip the symbol table and DWARF debug info
+  BUILD_FLAGS: '{{.BUILD_FLAGS | default "-trimpath -buildvcs=false"}}'
+  STRIP_FLAGS: '{{.STRIP_FLAGS | default "-s -w"}}'
+
+  # Extra user-supplied linker flags, appended after STRIP_FLAGS
+  LDFLAGS: '{{.LDFLAGS | default ""}}'
+
+  LINT: '{{.LINT | default "golangci-lint"}}'
+
+  # --- Installation (user-overridable) --------------------------------------
+  # Default install root: ~/go, so the binary lands in ~/go/bin (GOPATH/bin).
+  # Override with e.g. task install PREFIX=/usr/local or INSTALLBIN=/some/bin
+  PREFIX: '{{.PREFIX | default (printf "%s/go" .HOME)}}'
+  DESTDIR: '{{.DESTDIR | default ""}}'
+  INSTALLBIN: '{{.INSTALLBIN | default (printf "%s/bin" .PREFIX)}}'
+
+  # --- Sources --------------------------------------------------------------
+  VERSION:
+    sh: git describe --tags --always --dirty 2>/dev/null || echo dev
+
+env:
+  # CGO is forbidden for build artifacts; override via CLI/env if needed, or
+  # run test-race which enables it per task.
+  CGO_ENABLED: '{{.CGO_ENABLED | default "0"}}'
+
+tasks:
+  default:
+    desc: Build the CLI binary (default)
+    aliases: [all]
+    deps: [build]
+
+  build:
+    desc: Build the CLI binary from ./cmd/tasker
+    sources:
+      - '**/*.go'
+      - exclude: 'vendor/**'
+      - exclude: '{{.BUILDDIR}}/**'
+      - go.mod
+      - go.sum
+    generates:
+      - '{{.TARGET}}'
+    method: timestamp
+    cmds:
+      - cmd: mkdir -p "{{.BUILDDIR}}"
+        silent: true
+      - '{{.GO}} build {{.BUILD_FLAGS}} {{.GOFLAGS}} -ldflags "{{.STRIP_FLAGS}} {{.LDFLAGS}}" -o "{{.TARGET}}" {{.CMD}}'
+
+  run:
+    desc: Run the CLI from source
+    cmds:
+      - '{{.GO}} run {{.GOFLAGS}} {{.CMD}}'
+
+  install:
+    desc: Install the binary into PREFIX/bin
+    deps: [build]
+    cmds:
+      - install -d "{{.DESTDIR}}{{.INSTALLBIN}}"
+      - install -m 755 "{{.TARGET}}" "{{.DESTDIR}}{{.INSTALLBIN}}/{{.PROJECT}}"
+
+  uninstall:
+    desc: Remove the installed binary
+    cmds:
+      - rm -f "{{.DESTDIR}}{{.INSTALLBIN}}/{{.PROJECT}}"
+
+  test:
+    desc: Run the test suite
+    cmds:
+      - '{{.GO}} test {{.GOFLAGS}} ./...'
+
+  test-race:
+    desc: Run the test suite with the race detector (needs cgo)
+    env:
+      CGO_ENABLED: '1'
+    cmds:
+      - '{{.GO}} test {{.GOFLAGS}} -race ./...'
+
+  fmt:
+    desc: Format Go sources
+    cmds:
+      - '{{.GO}} fmt ./...'
+
+  vet:
+    desc: Run go vet
+    cmds:
+      - '{{.GO}} vet {{.GOFLAGS}} ./...'
+
+  lint:
+    desc: Run golangci-lint
+    preconditions:
+      - sh: command -v "{{.LINT}}"
+        msg: '{{.LINT}} not found in PATH'
+    cmds:
+      - '{{.LINT}} run'
+
+  schema:
+    desc: Regenerate tasker.schema.json from the config types
+    cmds:
+      - '{{.GO}} generate ./...'
+
+  tidy:
+    desc: Tidy go.mod/go.sum
+    cmds:
+      - '{{.GO}} mod tidy'
+
+  check:
+    desc: Format, vet, lint and test
+    cmds:
+      - task: fmt
+      - task: vet
+      - task: lint
+      - task: test
+
+  clean:
+    desc: Remove build artifacts
+    cmds:
+      - rm -rf "{{.BUILDDIR}}"
+      - '{{.GO}} clean'
+
+  version:
+    desc: Print the derived version
+    silent: true
+    cmds:
+      - 'printf "%s\n" "{{.VERSION}}"'
+
+  help:
+    desc: Show this help
+    silent: true
+    cmds:
+      - '{{.TASK_EXE}} --list'

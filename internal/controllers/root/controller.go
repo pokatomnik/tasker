@@ -33,7 +33,7 @@ func RootController(
 		Short:         "Run all configured CLI services",
 		Args:          cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			defaultProfilePath, dppErr := paths.DefaultConfigPath()
+			defaultProfilePath, dppErr := paths.CurrentConfigPath()
 			customProfilePath, cppErr := cmd.Flags().GetString("profile")
 
 			var pp string
@@ -59,7 +59,7 @@ func RootController(
 		},
 	}
 
-	dpp, err := paths.DefaultConfigPath()
+	dpp, err := paths.CurrentConfigPath()
 	if err == nil {
 		rootCmd.Flags().StringP("profile", "p", dpp, "Default profile path")
 	}
