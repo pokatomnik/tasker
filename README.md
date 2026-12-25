@@ -32,7 +32,7 @@ Build tasks are defined in [`Taskfile.yml`](Taskfile.yml) and use
 # Build
 task build
 
-# Run (looks for ~/.config/tasker/config.yaml)
+# Run (discovers .tasker, else ~/.config/tasker/config.yaml)
 ./bin/tasker
 
 # Or install to ~/go/bin
@@ -67,15 +67,21 @@ tasker
 
 ## Configuration
 
-By default tasker looks for a YAML config at:
+tasker resolves the YAML config path in this order:
 
-```
-~/.config/tasker/config.yaml
-```
+1. The path passed with `-p` / `--profile`.
+2. A `.tasker` file in the current directory or the nearest parent directory
+   that contains one. tasker walks up from the current working directory to
+   the filesystem root and uses the first `.tasker` file it finds (a directory
+   named `.tasker` is ignored).
+3. `~/.config/tasker/config.yaml` (on Windows:
+   `%USERPROFILE%\.config\tasker\config.yaml`).
 
-On Windows the same path resolves to
-`%USERPROFILE%\.config\tasker\config.yaml`. Pass `-p` / `--profile` to load
-a different file.
+Because the search walks up the directory tree, a project can keep its own
+`.tasker` file at the repository root and tasker will find it no matter which
+subdirectory it is started from. The global config is only used when no
+`.tasker` exists in the current directory or any of its parents. A `.tasker`
+file and the global config use the same YAML format.
 
 ### Example config
 
@@ -143,8 +149,9 @@ tasks:
 
 Other editors can map the schema to the config file in their settings instead
 (e.g. `yaml.schemas` in VS Code/Zed, or _JSON Schema Mappings_ in JetBrains
-IDEs). A `$schema:` key in the config body is not an option: tasker rejects
-unknown fields, and the schema itself sets `additionalProperties: false`.
+IDEs). The modeline above works in a `.tasker` file as well. A `$schema:` key
+in the config body is not an option: tasker rejects unknown fields, and the
+schema itself sets `additionalProperties: false`.
 
 The schema is derived from the Go types in `cmd/tasker/config/types.go`
 (including struct tags and the `LayoutStrategy` constants). Regenerate it with
@@ -194,10 +201,10 @@ There are no subcommands yet — the runner is the primary (and only) command.
 
 ### Flags
 
-| Flag              | Description                                                          |
-| ----------------- | -------------------------------------------------------------------- |
-| `-p`, `--profile` | Path to the config file. Defaults to `~/.config/tasker/config.yaml`. |
-| `--help`          | Show help and exit.                                                  |
+| Flag              | Description                                                                                                                                               |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-p`, `--profile` | Path to the config file. Defaults to the nearest `.tasker` found by walking up from the current directory, or `~/.config/tasker/config.yaml` if none exists. |
+| `--help`          | Show help and exit.                                                                                                                                       |
 
 If the config file is missing or contains no tasks, tasker exits with an
 error.
@@ -303,9 +310,9 @@ internal/
     layout/layout_strategy.go     — LayoutStrategy type (golden_ratio / max_fit)
     runconfig/runconfig.go        — RunConfig (PanelsPerTab, LayoutStrategy)
     apperrors/                    — sentinel errors (e.g. ErrNoTasks)
-  lib/paths/config_path.go        — default config path resolution
-  lib/terminal/                   — Bubble Tea TUI: layout, rendering, input, scrolling, restart, tabs
-                                    (sys_unix.go / sys_windows.go: platform backends)
+  lib/paths/config_path.go        — config discovery: nearest `.tasker` walking up, else default path
+  lib/terminal/                   — Bubble Tea TUI: layout, rendering, input, scrolling, restart,
+                                    quit dialog, tabs (sys_unix.go / sys_windows.go: platform backends)
   use_case/runner/runner.go       — orchestrates terminal.Terminals, adds tasks
 ```
 
